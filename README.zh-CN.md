@@ -106,7 +106,8 @@ FleetView 在 Mac 上提供 Web 仪表盘，通过局域网或 Tailscale 就能�
 
 - macOS 14+
 - Claude Code 和／或 Codex CLI
-- 远程终端访问需要 `tmux` 和 `ttyd`（`brew install tmux ttyd`）；未安装时仍可使用本地终端。
+- 部署需要 `tmux`，用于在重启 FleetView 后保留终端会话。源码安装脚本 `--install` 会通过 Homebrew 自动补装，无法运行 tmux 时会停止部署。使用预编译版时，请在首次启动前执行 `brew install tmux`。
+- 远程终端访问还需要 `ttyd`（`brew install ttyd`）。
 - 从 Codex 历史节点继续对话需要 [treeflow](https://github.com/nitpicker55555/Agent-Treeflow)。
   构建脚本会询问是否安装，Claude 的相关支持已内置。
 

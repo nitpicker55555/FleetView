@@ -129,8 +129,10 @@ file tray.
 
 - macOS 14+
 - Claude Code and/or Codex CLI
-- `tmux` and `ttyd` for remote terminal access (`brew install tmux ttyd`). Local terminals work
-  without them.
+- Deployment requires `tmux` to keep terminal sessions alive across FleetView restarts.
+  The `--install` script installs it via Homebrew if missing and stops if tmux cannot run.
+  For a prebuilt app, run `brew install tmux` before first launch.
+- Remote terminal access also requires `ttyd` (`brew install ttyd`).
 - [treeflow](https://github.com/nitpicker55555/Agent-Treeflow) for opening Codex conversations at a
   past node. The build script offers to install it; Claude support is built in.
 

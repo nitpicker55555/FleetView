@@ -1,11 +1,34 @@
 #!/bin/bash
 # Package FleetView into a double-clickable FleetView.app bundle.
 #   ./scripts/package_app.sh            → builds ./FleetView.app (release)
-#   ./scripts/package_app.sh --install  → also copies it to /Applications
+#   ./scripts/package_app.sh --install  → ensures tmux is available and copies to /Applications
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+
+# Match Tooling.find's Homebrew paths even when launched with a minimal PATH.
+# Keep the PATH adjustment local to the dependency check.
+require_fleetview_tmux() {
+    local PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:$PATH"
+    if ! command -v tmux >/dev/null 2>&1; then
+        if ! command -v brew >/dev/null 2>&1; then
+            echo "FleetView requires tmux. Install tmux or Homebrew and retry --install." >&2
+            return 1
+        fi
+        echo "▸ Installing tmux for persistent terminal sessions…"
+        brew install tmux || return 1
+        hash -r
+    fi
+    if ! tmux -V; then
+        echo "Cannot run tmux. Repair your tmux installation and retry --install." >&2
+        return 1
+    fi
+}
+
+if [[ "${1:-}" == "--install" ]]; then
+    require_fleetview_tmux
+fi
 
 # The version the bundle claims. "Check for Updates" compares the GitHub release tag against it and
 # every audit line carries it, so a build that lies about its version is a build whose logs lie too.
