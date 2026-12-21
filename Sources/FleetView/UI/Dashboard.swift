@@ -435,9 +435,9 @@ struct Sidebar: View {
 
             Divider().overlay(Theme.outlineVariant).padding(.horizontal, 12)
 
-            // Notes (collapsible) — sits above the footer; grows to fill when the terminals are collapsed.
+            // Empty or filtered notes have no ScrollView to keep the footer at the bottom.
             NotesSection(fill: state.tasksCollapsed)
-            if state.tasksCollapsed && state.notesCollapsed { Spacer(minLength: 0) }
+                .frame(maxHeight: state.tasksCollapsed ? .infinity : nil, alignment: .topLeading)
 
             Divider().overlay(Theme.outlineVariant).padding(.horizontal, 12)
             // Icons only: three words side by side truncated at the sidebar's default width, and
@@ -451,6 +451,7 @@ struct Sidebar: View {
             }
             .padding(.vertical, 6)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Theme.surfaceContainerLow)
         .sheet(isPresented: $showingClone) { CloneSheet().environmentObject(state) }
     }
