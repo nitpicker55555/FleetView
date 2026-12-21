@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let state = AppState()
     var window: NSWindow!
     var watcher: EventWatcher?
+    private var wheelMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         self.watcher = AppStartup.start(state)
@@ -23,11 +24,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         win.setFrameAutosaveName("FleetViewMain")
         win.contentView = hosting
         self.window = win
+        // Observe input without consuming it. Dragging a scrollbar can also move
+        // the board without a single wheel event.
+        wheelMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            if let self, event.window === self.window { self.state.boardScroll.moved() }
+            return event
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(liveScroll(_:)),
+                                               name: NSScrollView.didLiveScrollNotification, object: nil)
         state.reconnectLiveTerminals()      // reattach terminals whose tmux sessions survived
         state.pm.start(state)               // the PM card: made or resumed, never given a window
         state.watchWindowFocus()            // autoHideTerminals: only the terminal in front keeps a window
         win.makeKeyAndOrderFront(nil)        // keep the dashboard in front of the reattached windows
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @objc private func liveScroll(_ notification: Notification) {
+        if let scroll = notification.object as? NSScrollView, scroll.window === window {
+            state.boardScroll.moved()
+        }
     }
 
     func windowDidResignKey(_ notification: Notification) { state.cancelDrag() }
@@ -48,6 +63,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // Tear down web servers and the FleetView tmux server so nothing is left listening after quit.
     func applicationWillTerminate(_ notification: Notification) {
+        if let wheelMonitor { NSEvent.removeMonitor(wheelMonitor) }
+        NotificationCenter.default.removeObserver(self, name: NSScrollView.didLiveScrollNotification, object: nil)
         AppStartup.stop(state)
     }
 

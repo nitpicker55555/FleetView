@@ -8,7 +8,7 @@ import SwiftTerm
 /// own), and this is where pty bytes enter the emulator — the only place an agent's hard-coded
 /// 24-bit colours can still be reached. Pinch-to-zoom and file drops are here for the same reason:
 /// both are delivered to the view under the pointer.
-private final class ThemedTerminalView: LocalProcessTerminalView {
+final class ThemedTerminalView: LocalProcessTerminalView {
     var onAppearanceChange: (() -> Void)?
 
     override init(frame: CGRect) {
@@ -119,9 +119,21 @@ private final class ThemedTerminalView: LocalProcessTerminalView {
         feed(byteArray: adapted[...])
     }
 
-    /// A redraw asked for while the window could not be seen, owed for when it can.
-    private var redrawOwed = false
+    // A few changed rows during a scroll needn't invalidate the entire grid.
+    // A hidden window can resize before it comes back, so refresh that one in full.
+    private var pendingRegion = NSRect.null
+    private var refreshAll = false
     private var occlusionObserver: NSObjectProtocol?
+    weak var boardScroll: BoardScroll?
+
+    func catchUpDisplay() {
+        boardScroll?.cancel(self)
+        guard window?.occlusionState.contains(.visible) == true else { return }
+        let dirty = refreshAll ? bounds : pendingRegion
+        refreshAll = false
+        pendingRegion = .null
+        if !dirty.isNull { super.setNeedsDisplay(dirty) }
+    }
 
     /// Output is still parsed while the window is out of sight; it is only not drawn.
     ///
@@ -132,7 +144,22 @@ private final class ThemedTerminalView: LocalProcessTerminalView {
     /// 10 fps took 12.5% of a core, 0.1% with this). This is where SwiftTerm asks for its redraws.
     override func setNeedsDisplay(_ invalidRect: NSRect) {
         if let window, !window.occlusionState.contains(.visible) {
-            redrawOwed = true
+            refreshAll = true
+            return
+        }
+        // All bytes are still fed to SwiftTerm. Only coalesce painting, and never
+        // throttle a terminal that the user is typing in or resizing. A typical
+        // flick should finish before we paint a background grid even once.
+        if let window, !window.isKeyWindow, !window.isMainWindow, !window.inLiveResize,
+           boardScroll?.deferDisplay(of: self, maxDelay: 1, draw: { [weak self] in
+               self?.catchUpDisplay()
+           }) == true {
+            pendingRegion = pendingRegion.union(invalidRect)
+            return
+        }
+        if window != nil && (refreshAll || !pendingRegion.isNull) {
+            pendingRegion = pendingRegion.union(invalidRect)
+            catchUpDisplay()
             return
         }
         super.setNeedsDisplay(invalidRect)
@@ -140,6 +167,7 @@ private final class ThemedTerminalView: LocalProcessTerminalView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        boardScroll?.cancel(self)
         if let o = occlusionObserver { NotificationCenter.default.removeObserver(o) }
         occlusionObserver = nil
         guard let window else { return }
@@ -149,10 +177,7 @@ private final class ThemedTerminalView: LocalProcessTerminalView {
             forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.redrawOwed,
-                      self.window?.occlusionState.contains(.visible) == true else { return }
-                self.redrawOwed = false
-                self.needsDisplay = true      // the whole grid: whatever arrived meanwhile is in it
+                self?.catchUpDisplay()
             }
         }
     }
@@ -242,13 +267,14 @@ final class TerminalWindowController: NSObject, NSWindowDelegate, @preconcurrenc
     }
 
     init(termId: UUID, title: String, cwd: String, autoRunClaude: Bool, port: Int?, tmux: TmuxSpec?,
-         fontSize: Double) {
+         fontSize: Double, boardScroll: BoardScroll) {
         self.termId = termId
         self.termView = ThemedTerminalView(
             frame: NSRect(x: 0, y: 0, width: Self.defaultWidth(for: fontSize), height: 560))
         super.init()
 
         termView.processDelegate = self
+        termView.boardScroll = boardScroll
         termView.onAppearanceChange = { [weak self] in
             MainActor.assumeIsolated { self?.applyAppearance() }   // AppKit only calls this on main
         }
@@ -431,6 +457,8 @@ final class TerminalWindowController: NSObject, NSWindowDelegate, @preconcurrenc
     }
 
     // MARK: NSWindowDelegate
+    func windowDidBecomeKey(_ notification: Notification) { termView.catchUpDisplay() }
+
     func windowWillClose(_ notification: Notification) {
         closing = true
         if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }

@@ -407,11 +407,10 @@ final class WebServer {
         let held = HTTPReply.etags(request?.headers["if-none-match"])
         let wait = held.isEmpty ? 0 : (Double(query["wait"] ?? "") ?? 0)
         LongPoll.run(wait: wait, queue: queue, check: { give in
-            DispatchQueue.main.async { [weak self] in
+            Task { @MainActor [weak self] in
                 guard let app = self?.app else { give(nil, true); return }
-                let r = MainActor.assumeIsolated {
-                    AuditContext.with(scope.actor, trace: scope.trace) { app.webState() }
-                }
+                _ = await app.remote.pollSessions()
+                let r = AuditContext.with(scope.actor, trace: scope.trace) { app.webState() }
                 give(r, !held.contains(r.etag))
             }
         }, answer: { [weak self] (r: (body: Data, etag: String)?) in

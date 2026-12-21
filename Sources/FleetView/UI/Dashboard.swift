@@ -1443,8 +1443,13 @@ struct ProjectSection: View {
             // Folded: the header alone, which still carries the terminal count and the token
             // figures — a project you have put away should still be able to tell you it is busy.
             if !collapsed {
-                if showChart && deltas.count > 1 {
-                    ProjectTokenChart(samples: deltas, lastUpdated: lastTokenTime)
+                if showChart {
+                    LiveFigures(signal: state.figures(for: project.id)) {
+                        let samples = deltas
+                        if samples.count > 1 {
+                            ProjectTokenChart(samples: samples, lastUpdated: lastTokenTime)
+                        }
+                    }
                 }
                 if total == 0 {
                     emptyRow
@@ -1573,7 +1578,7 @@ struct ProjectSection: View {
             : AnyLayout(HStackLayout(spacing: 12))
         return layout {
             projectName
-            projectFigures
+            LiveFigures(signal: state.figures(for: project.id)) { projectFigures }
         }
     }
 
@@ -1677,10 +1682,12 @@ struct ProjectSection: View {
                     state.openArchive(projectId: project.id)
                 }
             }
-            if state.hasTokenChart(project.id) {
-                iconButton("chart.bar.xaxis", on: showChart,
-                           help: showChart ? L(.projHideChart) : L(.projShowChart)) {
-                    withAnimation(.easeOut(duration: 0.18)) { showChart.toggle() }
+            LiveFigures(signal: state.figures(for: project.id)) {
+                if state.hasTokenChart(project.id) {
+                    iconButton("chart.bar.xaxis", on: showChart,
+                               help: showChart ? L(.projHideChart) : L(.projShowChart)) {
+                        withAnimation(.easeOut(duration: 0.18)) { showChart.toggle() }
+                    }
                 }
             }
             // The project's file window — not a Finder button: a double-click on the project's

@@ -395,18 +395,20 @@ private struct TerminalCard: View, Equatable {
 
     private func badges(tokens: Bool, compact: Bool = false) -> some View {
         HStack(spacing: compact ? 4 : 8) {
-            if terminal.agentKind != .unknown {
-                let name = terminal.agentKind == .claude ? "Claude" : "Codex"
-                AgentMark(kind: terminal.agentKind, tint: container?.fg)
-                    .help(tokens || terminal.newTokens == 0 ? name
-                          : name + " · " + L(.tokensHelp(terminal.newTokens)))
-            }
-            if tokens, terminal.newTokens > 0 {
-                Text(TokenUsage.short(terminal.newTokens))
-                    .font(.fvLabelSmall).monospacedDigit()
-                    .foregroundColor(fgSecondary)
-                    .lineLimit(1).fixedSize()
-                    .help(L(.tokensHelp(terminal.newTokens)))
+            LiveFigures(signal: state.figures(for: terminal.id)) {
+                let total = state.terminals.first { $0.id == terminal.id }?.newTokens ?? terminal.newTokens
+                if terminal.agentKind != .unknown {
+                    let name = terminal.agentKind == .claude ? "Claude" : "Codex"
+                    AgentMark(kind: terminal.agentKind, tint: container?.fg)
+                        .help(tokens || total == 0 ? name : name + " · " + L(.tokensHelp(total)))
+                }
+                if tokens, total > 0 {
+                    Text(TokenUsage.short(total))
+                        .font(.fvLabelSmall).monospacedDigit()
+                        .foregroundColor(fgSecondary)
+                        .lineLimit(1).fixedSize()
+                        .help(L(.tokensHelp(total)))
+                }
             }
             triggerChip(compact: compact)
             commitChip(compact: compact)

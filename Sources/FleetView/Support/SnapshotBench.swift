@@ -42,6 +42,11 @@ enum SnapshotBench {
         default: break
         }
 
+        // A reproducible scroll with simultaneous card updates and terminal output.
+        // Keep the original window and workload available for earlier comparisons.
+        let mixed = env["FV_BENCH_MIXED"] == "1"
+        let size = mixed ? NSSize(width: 1546, height: 744) : size
+        if mixed { state.pmDockShown = false }
         NSApp.appearance = NSAppearance(named: .darkAqua)
         let host = DashboardView.host(state)
         host.frame = NSRect(origin: .zero, size: size)
@@ -91,7 +96,7 @@ enum SnapshotBench {
                     series.append(TokenSample(t: Date(), newTokens: total))
                     state.applyTokenRefresh(id, series: series, total: total)
                 } else {
-                    state.terminals[i].lastActivity = Date()
+                    state.applyActivity(id, at: Date())
                 }
                 spin(window2)
             }
@@ -106,7 +111,10 @@ enum SnapshotBench {
         // 3. Scrolling: down two screens and back, 12 px a step, one 120 Hz frame per step. Moved
         // through the clip view — a window that is never key takes no wheel events — which is the
         // same bounds change a wheel ends in.
-        if let scroll = boardScrollView(in: host) {
+        let board = boardScrollView(in: host)
+        if mixed, let scroll = board, let index = working.first {
+            measureLiveScroll(scroll, state: state, index: index, meter: meter, say: say)
+        } else if let scroll = board {
             var steps: [Double] = []
             meter.reset()
             publishes = 0
@@ -119,7 +127,8 @@ enum SnapshotBench {
             let total = cpu {
                 for k in 0..<(160 * rounds) {
                     let j = k % 160
-                    let y = min(room, CGFloat(j < 80 ? j + 1 : 159 - j) * 12)
+                    // A small board used to spend most of its "scroll" pinned at the end.
+                    let y = CGFloat(j < 80 ? j + 1 : 159 - j) * min(12, room / 80)
                     reached = max(reached, y)
                     steps.append(cpu {
                         clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
@@ -138,6 +147,76 @@ enum SnapshotBench {
         }
         window.orderOut(nil)
         try? out.write(toFile: dir + "/bench.txt", atomically: true, encoding: .utf8)
+    }
+
+    /// The off-screen window must exercise the same redraw path as a visible,
+    /// non-interactive terminal. There is no shell, pty or tmux session here.
+    private final class VisibleWindow: NSWindow {
+        override var occlusionState: NSWindow.OcclusionState { .visible }
+    }
+
+    /// FV_BENCH_MIXED=1. Use real bounds changes and the production terminal view.
+    /// CPU over budget is a warning, not a count of frames presented by the display.
+    private static func measureLiveScroll(_ scroll: NSScrollView, state: AppState, index: Int,
+                                          meter: StallMeter, say: (String) -> Void) {
+        let clip = scroll.contentView
+        let travel = Int(((scroll.documentView?.frame.height ?? 0) - clip.bounds.height) / 6)
+        guard travel > 0 else { say("mixed: no scrollable content"); return }
+        let hz = ProcessInfo.processInfo.environment["FV_BENCH_HZ"] == "144" ? 144 : 120
+        let frame = 1.0 / Double(hz)
+        let rect = NSRect(x: -7000, y: -8000, width: 1036, height: 564)
+        let window = VisibleWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
+        let terminal = ThemedTerminalView(frame: NSRect(origin: .zero, size: rect.size))
+        terminal.font = NSFont.monospacedSystemFont(ofSize: 21, weight: .regular)
+        terminal.boardScroll = state.boardScroll
+        window.contentView = terminal
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        for row in 0..<18 {
+            terminal.feed(text: "Task #\(row)  正在分析界面滚动  updated display, tracking progress 14:55:20 \r\n")
+        }
+        let id = state.terminals[index].id
+        for busy in [false, true] {
+            clip.scroll(to: .zero)
+            spin(0.35)
+            meter.reset()
+            var steps: [Double] = []
+            var moved = 0, writes = 0, lines = 0
+            var deadline = CACurrentMediaTime()
+            for n in 0..<(hz * 5) {
+                let j = n % (2 * travel)
+                let y = CGFloat(j < travel ? j + 1 : 2 * travel - j - 1) * 6
+                let before = clip.bounds.origin.y
+                deadline += frame
+                steps.append(cpu {
+                    state.boardScroll.moved()
+                    clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
+                    scroll.reflectScrolledClipView(clip)
+                    if busy && n == 1 + lines * hz / 10 {
+                        terminal.feed(text: "\r\n\u{1B}[32mStep \(n): progress updated\u{1B}[0m  status change  正在分析界面滚动")
+                        lines += 1
+                    }
+                    if busy && n % hz == 37 {
+                        let total = state.terminals[index].newTokens + 1_234
+                        var series = state.tokenSeries[id] ?? []
+                        series.append(TokenSample(t: Date(), newTokens: total))
+                        state.applyTokenRefresh(id, series: series, total: total)
+                        if writes == 3 { state.applyActivity(id, at: Date()) }
+                        writes += 1
+                    }
+                    spin(max(0, deadline - CACurrentMediaTime()))
+                })
+                if clip.bounds.origin.y != before { moved += 1 }
+                while CACurrentMediaTime() > deadline + frame { deadline += frame }
+            }
+            say(String(format: "%@ %dHz: %d/%d moved, %d lines, %d writes; CPU p50 %.2f p99 %.2f max %.2f, over budget %d; %@",
+                       busy ? "mixed" : "plain", hz, moved, steps.count, lines, writes, median(steps),
+                       percentile(steps, 0.99), steps.max() ?? 0, steps.filter { $0 > frame * 1000 }.count,
+                       meter.summary))
+            meter.reset()
+            spin(0.35)
+            say("after scroll: " + meter.summary)
+        }
     }
 
     /// Statuses as the live board had them, then enough running cards to make `working`.

@@ -66,30 +66,54 @@ final class RemoteServer {
                         confPath: FV.tmuxConf.path, session: RemoteServer.sessionName(for: id))
     }
 
-    private var sessionCache: Set<String> = []
+    private(set) var sessionCache: Set<String> = []
     private var sessionCacheAt = Date.distantPast
+    private var sessionPoll: Task<Set<String>?, Never>?
+    private var sessionGeneration = 0
 
-    /// Names of all live FleetView tmux sessions, cached ~2s so `/state` polling stays cheap (one
-    /// `list-sessions` instead of one `has-session` per terminal). Lets the web mark a "closed"
-    /// terminal openable when its session is still alive (reattach from another device).
+    nonisolated private static func listSessions(_ path: String) -> Set<String>? {
+        guard let out = runTmux(path, ["list-sessions", "-F", "#{session_name}"],
+                                timeout: tmuxTimeout, capture: true, sessionList: true) else { return nil }
+        return Set(out.split(separator: "\n").map(String.init))
+    }
+
+    /// Synchronous only for initial reattachment and an explicit Close All.
     func liveSessions() -> Set<String> {
-        let now = Date()
-        if now.timeIntervalSince(sessionCacheAt) < 2.0 { return sessionCache }
-        sessionCacheAt = now
-        guard let tmuxPath else { sessionCache = []; return [] }
-        // Capped like every other tmux call: this one is on the `/state` path, so a tmux that
-        // stops answering would otherwise freeze the dashboard as well as the board.
-        // A list-sessions that timed out is "don't know", not "no sessions". Every headless card polls
-        // this set and takes absence as its exit, and that exit is final: one slow call on a Mac mini at
-        // load 200 once marked 26 live agents "exited" at the same instant. Keep the last answer instead.
-        guard let out = Self.runTmux(tmuxPath, ["list-sessions", "-F", "#{session_name}"],
-                                     timeout: Self.tmuxTimeout, capture: true) else {
-            FV.log("liveSessions: tmux list-sessions timed out; keeping the previous \(sessionCache.count)")
+        if Date().timeIntervalSince(sessionCacheAt) < 2 { return sessionCache }
+        if let tmuxPath, let names = Self.listSessions(tmuxPath) {
+            sessionCache = names
+            sessionCacheAt = Date()
+        }
+        return sessionCache
+    }
+
+    /// Headless cards and long polls share one read. A failed read is inconclusive,
+    /// never evidence of an exit. A list taken before a card attached cannot close it.
+    func pollSessions(since attached: Date = .distantPast) async -> Set<String>? {
+        guard let path = tmuxPath else { return nil }
+        if sessionCacheAt >= attached, Date().timeIntervalSince(sessionCacheAt) < 2 {
             return sessionCache
         }
-        let names = out.split(separator: "\n").map(String.init)
-        sessionCache = Set(names)
-        return sessionCache
+        if sessionPoll == nil {
+            let generation = sessionGeneration
+            let started = Date()
+            sessionPoll = Task { [weak self] in
+                let result = await Task.detached(priority: .utility) { Self.listSessions(path) }.value
+                guard let self, self.sessionGeneration == generation else { return nil }
+                self.sessionPoll = nil
+                guard let result else {
+                    FV.log("tmux list-sessions failed; keeping the last known sessions")
+                    return nil
+                }
+                if started >= self.sessionCacheAt {
+                    self.sessionCache = result
+                    self.sessionCacheAt = started
+                }
+                return self.sessionCache
+            }
+        }
+        guard let result = await sessionPoll?.value, sessionCacheAt >= attached else { return nil }
+        return result
     }
 
     /// True if the tmux session already exists (⇒ we're re-attaching, so don't re-type `claude`).
@@ -404,6 +428,8 @@ final class RemoteServer {
         let plan = reapPlan(["list-panes", "-a"], label: "all sessions", terminal: nil)
         runTmuxSync(["kill-server"])
         if let plan { reaper.reap(plan, auditor: AppAudit.shared.auditor) }
+        sessionGeneration &+= 1
+        sessionPoll = nil
         sessionCache = []
         sessionCacheAt = .distantPast   // the 2s cache would otherwise report the dead as live
     }
@@ -540,13 +566,14 @@ final class RemoteServer {
     /// started or was killed at the time limit. A tmux that ran and printed nothing (no server, so no
     /// sessions) is still an answer, "".
     nonisolated private static func runTmux(_ tmuxPath: String, _ args: [String],
-                                            timeout: TimeInterval, capture: Bool) -> String? {
+                                            timeout: TimeInterval, capture: Bool,
+                                            sessionList: Bool = false) -> String? {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: tmuxPath)
         p.arguments = ["-L", RemoteServer.socket] + args
         let pipe = capture ? Pipe() : nil
         p.standardOutput = pipe ?? FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
+        p.standardError = sessionList ? pipe : FileHandle.nullDevice
         guard let waitForExit = try? p.runForExit() else { return nil }
         let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
@@ -557,7 +584,17 @@ final class RemoteServer {
         }
         waitForExit()
         killer.cancel()
-        return p.terminationReason == .uncaughtSignal ? nil : out
+        guard p.terminationReason == .exit else { return nil }
+        if sessionList && p.terminationStatus != 0 {
+            // tmux exits nonzero when its last session has gone and the socket
+            // disappeared. Other diagnostics must not mark the entire fleet exited.
+            if out.hasPrefix("no server running on ") ||
+               (out.hasPrefix("error connecting to ") && out.contains("No such file or directory")) {
+                return ""
+            }
+            return nil
+        }
+        return out
     }
 
     /// Ordering within one terminal is the whole contract of `send-keys` + `Enter`; see `writeQueue`.

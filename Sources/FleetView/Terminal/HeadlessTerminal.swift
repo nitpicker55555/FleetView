@@ -39,6 +39,8 @@ final class HeadlessTerminal: TerminalHost {
     private let remote: RemoteServer
     private var watch: Timer?
     private var closed = false
+    private var checking = false
+    private var attached = Date()
 
     /// nil when the session could not be created (tmux missing or refusing) — the caller then has no
     /// terminal to track, exactly as when a window fails to open.
@@ -81,20 +83,27 @@ final class HeadlessTerminal: TerminalHost {
             }
         }
         // A window learns its shell ended from the pty closing. With no pty, the session going away
-        // is the same fact — `liveSessions` is one cached list-sessions shared with /state. Its 2s
+        // is the same fact — `pollSessions` is one cached list-sessions shared with /state. Its 2s
         // cache plus this interval is how late a card can be to say "exited": ~4s at worst, where
         // a 3s tick measured just over 6.
+        attached = Date()
         watch = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkAlive() }
         }
     }
 
     private func checkAlive() {
-        guard !closed else { return }
-        if !remote.liveSessions().contains(RemoteServer.sessionName(for: termId)) {
-            watch?.invalidate()
-            watch = nil
-            onExit?(termId, nil)
+        guard !closed, !checking else { return }
+        checking = true
+        Task { [weak self, remote, attached] in
+            let names = await remote.pollSessions(since: attached)
+            guard let self else { return }
+            self.checking = false
+            guard !self.closed, let names, !names.contains(RemoteServer.sessionName(for: self.termId))
+            else { return }
+            self.watch?.invalidate()
+            self.watch = nil
+            self.onExit?(self.termId, nil)
         }
     }
 

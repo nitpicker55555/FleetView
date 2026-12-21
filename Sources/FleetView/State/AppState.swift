@@ -8,7 +8,33 @@ import SwiftUI
 @MainActor
 final class AppState: ObservableObject {
     @Published var projects: [Project] = [] { didSet { archivedCounts.removeAll() } }
-    @Published var terminals: [TerminalSession] = []
+    // Structural writes still publish to the whole app. Live figures have much
+    // narrower readers, so the two update paths below write the same storage
+    // directly and notify only the affected card and project.
+    private var terminalRows: [TerminalSession] = []
+    var terminals: [TerminalSession] {
+        get { terminalRows }
+        set {
+            objectWillChange.send()
+            terminalRows = newValue
+        }
+    }
+    let boardScroll = BoardScroll()
+    private var figureSignals: [UUID: FigureSignal] = [:]
+
+    func figures(for id: UUID) -> FigureSignal {
+        if let signal = figureSignals[id] { return signal }
+        let signal = FigureSignal()
+        figureSignals[id] = signal
+        return signal
+    }
+
+    private func figuresChanged(_ id: UUID) {
+        guard let signal = figureSignals[id] else { return }
+        if !boardScroll.deferDisplay(of: signal, draw: { signal.objectWillChange.send() }) {
+            signal.objectWillChange.send()
+        }
+    }
     /// Terminals that have been removed, newest first. The board forgets a card the moment it is
     /// removed; this is what remembers the name, uuid and session it had (see `TerminalArchive`).
     @Published var terminalArchive: [TerminalArchive] = [] { didSet { archivedCounts.removeAll() } }
@@ -74,7 +100,7 @@ final class AppState: ObservableObject {
     var isQuitting = false
 
     // Per-terminal cumulative new-token curve, rebuilt from transcripts (not persisted — recomputed).
-    @Published var tokenSeries: [UUID: [TokenSample]] = [:] { didSet { tokenChartable.removeAll() } }
+    private(set) var tokenSeries: [UUID: [TokenSample]] = [:]
     private var lastParsedTranscriptSize: [UUID: Int] = [:]
     private var lastTokenRefreshAt: [UUID: Date] = [:]
 
@@ -673,7 +699,11 @@ final class AppState: ObservableObject {
                             changed = true
                         }
                         if previous?.path == path { self.noteHookActivity(at: i) }
-                        self.refreshTokens(id, path: path, force: true)
+                        // A new byte count warrants a read even within the throttle
+                        // interval. Only a new binding or a finished turn needs an
+                        // immediate commit of its figures.
+                        self.refreshTokens(id, path: path, mode:
+                            previous?.path != path || progress.working == false ? .immediate : .changed)
                     }
                     if approval == true && self.terminals[i].status != .needsYou {
                         self.codexScreenApproval.insert(id)
@@ -904,7 +934,7 @@ final class AppState: ObservableObject {
                           self.lastSessionFile(for: self.terminals[i]) == nil else { continue }
                     self.terminals[i].transcriptPath = path
                     self.loadLatestPrompt(termId: id, path: path)
-                    self.refreshTokens(id, path: path, force: true)
+                    self.refreshTokens(id, path: path, mode: .immediate)
                     self.save()
                 }
             }
@@ -1107,6 +1137,7 @@ final class AppState: ObservableObject {
         if let p = project(id) { noteProjectClosing(p) }   // before its cards, and their activity, go
         for t in terminals.filter({ $0.projectId == id }) { removeTerminal(t.id) }
         projects.removeAll { $0.id == id }
+        figureSignals[id] = nil
         if selectedProjectId == id { selectedProjectId = nil }
         collapsedProjects.remove(id)
         save()
@@ -1484,6 +1515,10 @@ final class AppState: ObservableObject {
             // The per-terminal caches are keyed by an id that no longer exists; left behind they
             // would be a slow leak across a long-running app.
             tokenSeries.removeAll()
+            tokenChartable.removeAll()
+            figureSignals.removeAll()
+            pendingTokens.removeAll()
+            pendingActivity.removeAll()
             lastParsedTranscriptSize.removeAll()
             lastTokenRefreshAt.removeAll()
             selectedProjectId = nil
@@ -1659,6 +1694,9 @@ final class AppState: ObservableObject {
         remote.stop(id)                 // kill this terminal's web server + tmux session
         terminals.removeAll { $0.id == id }
         tokenSeries[id] = nil
+        figureSignals[id] = nil
+        pendingTokens[id] = nil
+        pendingActivity[id] = nil
         lastParsedTranscriptSize[id] = nil
         lastTokenRefreshAt[id] = nil
         agentStarted[id] = nil
@@ -2284,8 +2322,11 @@ final class AppState: ObservableObject {
             finishRun(at: idx, endedBy: s.label)
         }
         let old = terminals[idx].status
-        terminals[idx].status = s
-        if old != s { pm.statusChanged(terminals[idx], from: old, to: s) }
+        if old != s {
+            if old == .working || old == .needsYou { flushLive(only: terminals[idx].id) }
+            terminals[idx].status = s
+            pm.statusChanged(terminals[idx], from: old, to: s)
+        }
     }
 
     /// A run ended: freeze its length on the card and write it down.
@@ -2363,7 +2404,7 @@ final class AppState: ObservableObject {
     }
 
     /// A hook fired → real agent/shell activity in this terminal. Written at a 5s granularity,
-    /// because `terminals` is @Published and a fresh Date is never value-equal: writing it on
+    /// because a normal write to `terminals` publishes and a fresh Date is never value-equal. Doing it on
     /// every event re-rendered the WHOLE board, and PreToolUse/PostToolUse arrive in bursts many
     /// times a second (they are ~95% of the event log). Nothing displays it more finely than
     /// that — the card's age label is in whole minutes. And put on the board with the other live
@@ -2380,26 +2421,16 @@ final class AppState: ObservableObject {
     // MARK: Live figures, put on the board together
 
     /// Token curves and activity stamps that have arrived and are not on the board yet.
-    private var pendingTokens: [UUID: (series: [TokenSample], total: Int)] = [:]
+    private var pendingTokens: [UUID: (path: String, series: [TokenSample], total: Int)] = [:]
     private var pendingActivity: [UUID: Date] = [:]
     private var liveFlush: DispatchWorkItem?
 
     /// How long a running card's token count and activity stamp may wait to be shown.
     ///
-    /// Each write to `terminals` or `tokenSeries` is an update of every view that observes this
-    /// object. A running card wrote one each time its transcript grew (at most once a second) and
-    /// one every five seconds of activity, separately, so five running cards meant several board
-    /// updates a second — the sudden stalls while scrolling (2026-11-10). Held for this long, every
-    /// card's figures go on in one update. A turn's end does not wait (`queueLive(now:)`).
+    /// Coalesce bursts across all cards. A turn's end flushes just that card.
     static let liveBatch: TimeInterval = 2
 
-    private func queueLive(now: Bool = false) {
-        if now {
-            liveFlush?.cancel()
-            liveFlush = nil
-            flushLive()
-            return
-        }
+    private func queueLive() {
         guard liveFlush == nil else { return }
         let work = DispatchWorkItem { [weak self] in
             self?.liveFlush = nil
@@ -2409,24 +2440,30 @@ final class AppState: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.liveBatch, execute: work)
     }
 
-    private func flushLive() {
-        let tokens = pendingTokens, activity = pendingActivity
-        pendingTokens.removeAll()
-        pendingActivity.removeAll()
-        // Only for cards still on the board: one removed meanwhile has had its curve dropped.
-        for (id, t) in tokens where terminals.contains(where: { $0.id == id }) {
-            applyTokenRefresh(id, series: t.series, total: t.total)
+    private func flushLive(only target: UUID? = nil) {
+        let ids = target.map { Set([$0]) } ?? Set(pendingTokens.keys).union(pendingActivity.keys)
+        for id in ids {
+            let tokens = pendingTokens.removeValue(forKey: id)
+            let stamp = pendingActivity.removeValue(forKey: id)
+            guard let i = terminals.firstIndex(where: { $0.id == id }) else { continue }
+            // A resume can replace the conversation between parsing and this batch.
+            if let tokens, terminals[i].transcriptPath == tokens.path {
+                applyTokenRefresh(id, series: tokens.series, total: tokens.total)
+            }
+            if let stamp { applyActivity(id, at: stamp) }
         }
-        guard !activity.isEmpty else { return }
-        var ts = terminals                 // one write, not one per card
-        var changed = false
-        for (id, at) in activity {
-            // A later stamp may have been written directly meanwhile (the user acting on the card).
-            guard let i = ts.firstIndex(where: { $0.id == id }), at > (ts[i].lastActivity ?? .distantPast) else { continue }
-            ts[i].lastActivity = at
-            changed = true
+    }
+
+    func applyActivity(_ id: UUID, at stamp: Date) {
+        guard let i = terminals.firstIndex(where: { $0.id == id }),
+              stamp > (terminals[i].lastActivity ?? .distantPast) else { return }
+        if terminals[i].status == .working, terminals[i].runningSince != nil {
+            // A working card shows its running clock and is absent from Recent.
+            terminalRows[i].lastActivity = stamp
+            figuresChanged(terminalRows[i].projectId)
+        } else {
+            terminals[i].lastActivity = stamp   // Recent may need to reorder
         }
-        if changed { terminals = ts }
     }
 
     /// A hook from one of the terminal's Codex workers: activity, and nothing else.
@@ -2464,15 +2501,15 @@ final class AppState: ObservableObject {
     private func applyHookEvent(_ ev: EventWatcher.Event, uid: UUID, idx: Int) {
         FV.log("evt=\(ev.event) term=\(terminals[idx].name) src=\(ev.source ?? "-") msg=\(ev.message ?? "-")")
         noteHookActivity(at: idx)
-        if let sid = ev.sessionId { terminals[idx].sessionId = sid }
+        if let sid = ev.sessionId, terminals[idx].sessionId != sid { terminals[idx].sessionId = sid }
         if let tp = ev.transcriptPath {
-            terminals[idx].transcriptPath = tp
+            if terminals[idx].transcriptPath != tp { terminals[idx].transcriptPath = tp }
             // Tell Claude vs Codex apart by where the transcript lives (drives the card's colour cue),
             // and `sp-claude` from `claude` by the path it was reported under — the transcript itself
             // may sit in a folder both of them share.
             if let home = ev.reporter {
-                terminals[idx].agentKind = home.kind
-                terminals[idx].subPool = home.viaSubPool
+                if terminals[idx].agentKind != home.kind { terminals[idx].agentKind = home.kind }
+                if terminals[idx].subPool != home.viaSubPool { terminals[idx].subPool = home.viaSubPool }
             }
         }
 
@@ -2566,7 +2603,7 @@ final class AppState: ObservableObject {
         // Refresh the token curve from the transcript as the turn progresses (skipped if unchanged).
         if let tp = terminals[idx].transcriptPath,
            ["Stop", "PostToolUse", "PreToolUse", "SessionStart"].contains(ev.event) {
-            refreshTokens(uid, path: tp, force: ev.event == "Stop")
+            refreshTokens(uid, path: tp, mode: ev.event == "Stop" ? .immediate : .periodic)
         }
         refreshTreeChips()
         save()
@@ -2594,22 +2631,24 @@ final class AppState: ObservableObject {
 
     /// Re-read a terminal's transcript off the main thread and update its new-token curve + total.
     /// Cheap: debounced to ~1s (force-through on turn end), and skips the parse when the file is unchanged.
-    func refreshTokens(_ termId: UUID, path: String, force: Bool = false) {
+    enum TokenRefresh { case periodic, changed, immediate }
+
+    func refreshTokens(_ termId: UUID, path: String, mode: TokenRefresh = .periodic) {
         let now = Date()
-        if !force, let last = lastTokenRefreshAt[termId], now.timeIntervalSince(last) < 1.0 { return }
+        if mode == .periodic, let last = lastTokenRefreshAt[termId], now.timeIntervalSince(last) < 1.0 { return }
         lastTokenRefreshAt[termId] = now
         let prev = lastParsedTranscriptSize[termId]
         Self.tokenQueue.async { [weak self] in
             let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? Int
-            if !force, let size, let prev, size == prev { return }
+            if mode == .periodic, let size, let prev, size == prev { return }
             let series = TokenUsage.series(path: path).map { TokenSample(t: $0.t, newTokens: $0.cumulativeNew) }
             let total = series.last?.newTokens ?? 0
             Task { @MainActor in
-                guard let self else { return }
-                if AgentHome.isCodex(path), self.terminals.first(where: { $0.id == termId })?.transcriptPath != path { return }
+                guard let self, self.terminals.first(where: { $0.id == termId })?.transcriptPath == path else { return }
                 if let size { self.lastParsedTranscriptSize[termId] = size }
-                self.pendingTokens[termId] = (series, total)
-                self.queueLive(now: force)
+                self.pendingTokens[termId] = (path, series, total)
+                if mode == .immediate { self.flushLive(only: termId) }
+                else { self.queueLive() }
             }
         }
     }
@@ -2618,10 +2657,19 @@ final class AppState: ObservableObject {
     func applyTokenRefresh(_ termId: UUID, series: [TokenSample], total: Int) {
         // Most re-reads find the curve as it was — the transcript grew by a tool result, not by a
         // reply — and an equal write is still an update of the whole board.
-        if tokenSeries[termId] != series { tokenSeries[termId] = series }
-        if let i = terminals.firstIndex(where: { $0.id == termId }), terminals[i].newTokens != total {
-            terminals[i].newTokens = total   // persisted on the next save()
+        guard let i = terminals.firstIndex(where: { $0.id == termId }) else { return }
+        let projectID = terminalRows[i].projectId
+        let curveChanged = tokenSeries[termId] != series
+        let totalChanged = terminalRows[i].newTokens != total
+        if curveChanged {
+            tokenSeries[termId] = series
+            tokenChartable[projectID] = nil
         }
+        if totalChanged {
+            terminalRows[i].newTokens = total
+            figuresChanged(termId)
+        }
+        if totalChanged || curveChanged { figuresChanged(projectID) }
     }
 
     /// Total new tokens used across a project's terminals.
@@ -3224,9 +3272,8 @@ final class AppState: ObservableObject {
             guard let d else { return -1 }
             return absoluteClocks ? Int(d.timeIntervalSince1970) : max(0, Int(now.timeIntervalSince(d)))
         }
-        // One cached list-sessions so a "closed" terminal whose tmux session is still alive stays
-        // openable (reattach from the web) — not one has-session call per terminal.
-        let live = remote.liveSessions()
+        // The /state handler refreshes this off the main thread before taking the snapshot.
+        let live = remote.sessionCache
         let terms = terminals.map { t in
             let trig = triggers(for: t)
             return WebSnapshot.Term(id: t.id.uuidString, name: t.name, projectId: t.projectId.uuidString,
@@ -3303,7 +3350,7 @@ final class AppState: ObservableObject {
         } else {
             let window = TerminalWindowController(termId: t.id, title: t.name, cwd: t.cwd,
                                                   autoRunClaude: autoRun, port: hookPort, tmux: spec,
-                                                  fontSize: terminalFontSize)
+                                                  fontSize: terminalFontSize, boardScroll: boardScroll)
             window.onHide = { [weak self] id in
                 Task { @MainActor in self?.hideTerminal(id) }
             }
