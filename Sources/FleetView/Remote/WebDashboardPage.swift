@@ -2353,8 +2353,13 @@ function closeTerm(){
 function setView(v){
   /* In the Mac's PM column the terminal is the Mac's own window: native drawing, keyboard and IME, and
      no WebGL inside a web view inside the app — where the mirror came up black (2026-11-11). */
-  if(v==='term'&&DOCK&&curId){ fetch('/action?id='+encodeURIComponent(curId)+'&do=show',{cache:'no-store'}).catch(()=>{});
-    toast(tr('term.native')); v='chat'; }
+  if(v==='term'&&DOCK&&curId){
+    const id=curId;
+    fetch('/action?id='+encodeURIComponent(id)+'&do=show',{cache:'no-store'})
+      .then(r=>{ if(curId===id) toast(tr(r.ok?'term.native':'toast.notOpen')); })
+      .catch(()=>{ if(curId===id) toast(tr('toast.notOpen')); });
+    v='chat';
+  }
   curView=v;
   document.getElementById('term').classList.toggle('termview',v==='term');
   document.getElementById('tabChat').classList.toggle('on',v==='chat');
@@ -2515,9 +2520,9 @@ function convAnchor(){
 function convMerge(j){
   const msgs=j.messages||[];
   if(j.info&&j.info.reset) convAll=[];              // the list no longer lines up: start over
-  if(!msgs.length||!msgs.every(m=>typeof m.at==='number')){ convAll=msgs; convMore=null; return; }
   const src=(j.info&&j.info.session)||'';
   if(src!==convSrc){ convAll=[]; convSrc=src; olderFailed=false; }     // another conversation: start over
+  if(!msgs.length||!msgs.every(m=>typeof m.at==='number')){ convAll=msgs; convMore=null; return; }
   const from=msgs[0].at, prevLast=convAll.length?convAll[convAll.length-1].at:null;
   // What slid out of the window stays as it was — except running: nothing that old still is.
   const kept=convAll.filter(m=>m.at<from).map(m=>m.pending?Object.assign({},m,{pending:false}):m);
@@ -3489,12 +3494,17 @@ function runBarHTML(){
 function renderChat(msgs,note){
   msgs=hideRewound(msgs);
   const el=document.getElementById('chat');
-  if(!msgs.length){el.innerHTML='<div id="chatnote">'+esc(note||tr('chat.empty'))+'</div>';return;}
+  chatMsgs=msgs;
+  if(!msgs.length){
+    el.dataset.sig='';
+    el.innerHTML='<div id="chatnote">'+esc(note||tr('chat.empty'))+'</div>';
+    updateStickyPrompt();
+    return;
+  }
   const last=msgs[msgs.length-1]||{};
   const st=curInfo||{};
-  const sig=msgs.length+':'+(last.text||'').length+':'+(last.output||'').length+
+  const sig=convSrc+':'+msgs.length+':'+(last.text||'').length+':'+(last.output||'').length+
             ':'+(st.status||'')+':'+(st.pendingText||'');
-  chatMsgs=msgs;
   if(el.dataset.sig===sig){ paintTop(); return; }      // unchanged → don't rebuild at all
   const nearBottom=stickBottom||el.scrollHeight-el.scrollTop-el.clientHeight<120;
   // Read before the rebuild: the message you are on, to hold it still while the window slides.

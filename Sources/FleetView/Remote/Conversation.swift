@@ -99,6 +99,7 @@ struct ConversationSpec: Sendable {
     var shared: Int
     var tmuxPath: String?
     var tmuxSession: String
+    var liveCodex: Bool = false
 
     /// - Parameter whole: the entire transcript rather than its tail — what a "share the whole
     ///   conversation" needs. Not cached and not on the 3 s poll: it runs once per share.
@@ -111,13 +112,11 @@ struct ConversationSpec: Sendable {
     func respond(limit: Int, whole: Bool = false, before: Double? = nil, prompts: Bool = false,
                  after: (at: Double, session: String)? = nil, slim: Bool = false) -> Data {
         guard let path else {
-            // The pane's own scrollback is the readable content then, and it scrolls natively on
-            // a phone.
-            var info = ConvInfo()
-            info.status = status
-            info.shell = true
+            // A new Codex chat has no messages yet. Showing tmux history here
+            // would mix the previous CLI's output with the full-screen TUI.
+            let info = ConvInfo(status: status, shell: !liveCodex)
             return (try? Self.encoder.encode(ConvResult(messages: [], info: info)))
-                ?? Data(#"{"messages":[],"info":{"shell":true}}"#.utf8)
+                ?? Data(#"{"messages":[],"info":{}}"#.utf8)
         }
         if prompts {
             let session = ((path as NSString).lastPathComponent as NSString).deletingPathExtension

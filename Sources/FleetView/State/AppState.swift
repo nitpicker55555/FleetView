@@ -2869,6 +2869,9 @@ final class AppState: ObservableObject {
                 return ("400 Bad Request", "application/json", Data(#"{"error":"bad id"}"#.utf8))
             }
             webAction(id, act, name: query["name"], query: query)
+            if act == "show", windowState(id) != .open {
+                return ("409 Conflict", "application/json", Data(#"{"error":"no terminal window"}"#.utf8))
+            }
             return ("200 OK", "application/json", Data(#"{"ok":true}"#.utf8))
         case "/type":
             guard let s = query["id"], let id = UUID(uuidString: s) else {
@@ -3022,13 +3025,15 @@ final class AppState: ObservableObject {
     /// transcript and the screen and encoding the answer are done off it (`ConversationSpec`).
     func conversationSpec(_ id: UUID) -> ConversationSpec {
         let t = terminals.first(where: { $0.id == id })
-        // A Claude that has started but not been spoken to yet reads as an empty chat — its own
-        // session, with nothing in it — rather than as a shell.
+        // Codex can be ready for input before the first rollout exists. A pointer
+        // left by Claude in this same pane belongs to the previous conversation.
+        let codex = t?.agentKind == .codex
         let path = transcriptPath(for: id)
-            ?? (t?.status.isAgent == true ? reportedSessionPath(for: id) : nil)
+            ?? (!codex && t?.status.isAgent == true ? reportedSessionPath(for: id) : nil)
         return ConversationSpec(path: path, cwd: t?.cwd ?? "", ownPrompt: t?.lastPrompt ?? "",
                                 status: t?.status.rawValue, shared: path.map(terminalsSharing) ?? 0,
-                                tmuxPath: remote.tmuxPath, tmuxSession: RemoteServer.sessionName(for: id))
+                                tmuxPath: remote.tmuxPath, tmuxSession: RemoteServer.sessionName(for: id),
+                                liveCodex: codex && t?.status.isAgent == true)
     }
 
     /// The same for a removed card (`/conversation?arch=`): its transcript as it was left, with no
@@ -3407,7 +3412,13 @@ final class AppState: ObservableObject {
     }
 
     func showTerminal(_ id: UUID) {
-        audited(AuditIntent("terminal.show")) { revealHidden(id) }
+        // The PM column also sends "show" for a window behind the board or in
+        // the Dock. A stale web request must never start a closed terminal.
+        switch windowState(id) {
+        case .open: raiseTerminal(id)
+        case .hidden: audited(AuditIntent("terminal.show")) { revealHidden(id) }
+        case .none: break
+        }
     }
 
     // MARK: One terminal window at a time
