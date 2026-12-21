@@ -1,3 +1,4 @@
+import FleetViewFiles
 import Foundation
 
 /// The session tree for Codex, built into the same `TreeGraph` the Claude panel renders.
@@ -61,6 +62,7 @@ enum CodexTree {
         /// only inside `source`, with no top-level parent id, so 139 of them here read as
         /// conversations of their own.
         let isWorker: Bool
+        let isTUI: Bool
         var isMainLine: Bool { !isWorker }
     }
 
@@ -152,7 +154,8 @@ enum CodexTree {
                     forkedFrom: payload["forked_from_id"] as? String,
                     parentThread: parent,
                     isWorker: parent != nil || subagent != nil
-                        || (payload["thread_source"] as? String) == "subagent")
+                        || (payload["thread_source"] as? String) == "subagent",
+                    isTUI: CodexRollout.isTUI(payload))
     }
 
     /// Whether `path` is a worker's rollout rather than a conversation's. False for anything that
@@ -250,7 +253,7 @@ enum CodexTree {
     /// This is not a corner case. A multi-agent run writes one rollout per worker — 637 of them
     /// against this project, versus 47 real conversations — and they share the project's cwd, so
     /// "the newest rollout in this directory" (how a Codex terminal is attributed at all, see
-    /// `CodexSession.currentRollout`) used to land on a worker most of the time while a run was
+    /// `CodexSession.resolve`) used to land on a worker most of the time while a run was
     /// going, and every worker's hook still reports as the terminal that started it. That no longer
     /// rebinds a terminal, but `state.json` written before it still names workers, and a tree opened
     /// on such a terminal has to show the conversation, not nothing.
@@ -427,23 +430,14 @@ enum CodexTree {
     /// The text of a `response_item` message, joined across its content blocks.
     /// Mirrors treeflow's `_codex_extract_text`.
     static func contentText(_ payload: [String: Any]) -> String {
-        guard let blocks = payload["content"] as? [[String: Any]] else { return "" }
-        var parts: [String] = []
-        for b in blocks {
-            let t = (b["text"] as? String) ?? (b["input_text"] as? String)
-                ?? (b["output_text"] as? String) ?? ""
-            if !t.isEmpty { parts.append(t) }
-        }
-        return parts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        CodexRollout.contentText(payload)
     }
 
     /// Codex injects `<environment_context>` and `<turn_aborted>` blocks as role=user messages.
     /// treeflow (`_codex_is_real_user_text`) never counts them, so neither can we — an extra item
     /// in the index shifts every node address after it by one.
     static func isRealUserText(_ text: String) -> Bool {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return false }
-        return !t.hasPrefix("<environment_context>") && !t.hasPrefix("<turn_aborted>")
+        CodexRollout.isRealUserText(text)
     }
 
     /// Substring search over a raw line. A fast *reject* only — everything it keeps is still

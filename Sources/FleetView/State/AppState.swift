@@ -1,3 +1,4 @@
+import FleetViewFiles
 import AppKit
 import FleetViewAudit
 import SwiftUI
@@ -138,7 +139,7 @@ final class AppState: ObservableObject {
     /// from the shell's report. Only rollouts written since then — or the one it was told to resume
     /// — can be that agent's (see `transcriptPath(for:)`). Memory only: after a relaunch the agents'
     /// files already exist and are found the usual way.
-    var agentStarted: [UUID: (at: Date, command: String)] = [:]
+    var agentStarted: [UUID: (at: Date, command: String, cwd: String, cmdID: String?)] = [:]
     /// How long a change counts as fresh: a run that started this recently draws in the strong
     /// primary tone, one that ended this recently in the tertiary container, then both settle.
     /// Terminals start and stop on their own (hooks, auto-recover, scheduled pings), and a
@@ -594,84 +595,99 @@ final class AppState: ObservableObject {
         panelTimer = t
     }
 
-    /// Codex terminals get their status from their rollout, because no Codex hook ever fires (see
-    /// CodexSession). Without this they sat on `idle` no matter what they were doing — a card that
-    /// says idle while the agent is mid-turn is worse than no status at all, and it is also what
-    /// made the web chat look unresponsive: you send, nothing changes, and the reply only appears
-    /// when the transcript catches up.
-    ///
-    /// Only `working` and `idle` are decided here. `needsYou` comes from the screen, which is the
-    /// only place an approval prompt shows up, and is left alone.
-    /// Every second, and every part of it is file I/O — so none of it runs here. Measured on this
-    /// fleet before it was moved: resolving each Codex terminal's rollout walked ~2000 files, and
-    /// reading the 256KB tail to find the last turn boundary cost another 4ms; 44ms of main-actor
-    /// time per second, three dropped frames a second, for a poll that usually changes nothing.
-    /// That was the board "getting laggy once there are a lot of terminals".
-    ///
-    /// The main actor now only snapshots what the resolve needs and applies the answer. The `claimed`
-    /// set and the fallback order are the Codex half of `transcriptPath(for:)`, kept in step with it
-    /// deliberately: rollout first (a hook pointer goes stale and stays stale), then the pointer,
-    /// then whatever was last recorded.
+    /// Hooks are optional for Codex. Apply the same binding to status, card, tokens,
+    /// history and resume. A shell which used to run Codex must not follow an agent
+    /// working in a different pane.
+    private var codexProgress: [UUID: (path: String, bytes: UInt64)] = [:]
+    private var codexScreenApproval: Set<UUID> = []
+
     private func refreshCodexStatus() {
-        guard !codexRefreshInFlight else { return }   // a slow disk must not queue these up
+        guard !codexRefreshInFlight else { return }
         let targets = terminals.filter {
-            $0.agentKind == .codex && $0.status != .closed && $0.status != .needsYou
+            $0.agentKind == .codex && $0.status.isOpen && ($0.status != .shell || agentStarted[$0.id] != nil)
         }.map { t in
-            (id: t.id, cwd: t.cwd, hook: hookSessionPath(for: t.id), stored: t.transcriptPath,
-             home: t.subPool.map { AgentHome(kind: .codex, subPool: $0) },
-             started: agentStarted[t.id].map { ($0.at.addingTimeInterval(-2), $0.command) },
-             session: RemoteServer.sessionName(for: t.id))
+            CodexSession.Target(id: t.id, cwd: agentStarted[t.id]?.cwd ?? t.cwd,
+                                home: t.subPool.map { AgentHome(kind: .codex, subPool: $0) },
+                                hook: hookSessionPath(for: t.id), stored: t.transcriptPath,
+                                launch: agentStarted[t.id]?.at,
+                                resume: agentStarted[t.id].flatMap { CodexRollout.resumedID($0.command) },
+                                session: RemoteServer.sessionName(for: t.id))
         }
         guard !targets.isEmpty else { return }
         let claimed = Set(terminals.compactMap { $0.transcriptPath })
-        let tmuxPath = remote.tmuxPath
+        let tmux = remote.tmuxPath
+        let checkingApproval = codexScreenApproval
         codexRefreshInFlight = true
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            var verdicts: [(id: UUID, working: Bool, bind: String?)] = []
+            let panes = tmux.map(RemoteServer.panes) ?? [:]
+            var results: [(CodexSession.Target, String?, CodexRollout.Snapshot?, Bool?)] = []
+            var taken = claimed
             for t in targets {
-                let fallback = [t.hook, t.stored].compactMap { $0 }
-                    .first { p in t.started.map { Self.continues(p, since: $0.0, command: $0.1) } ?? true }
-                let live = CodexSession.currentRollout(cwd: t.cwd,
-                                                       excluding: claimed.subtracting([t.stored].compactMap { $0 }),
-                                                       home: t.home, since: t.started?.0)
-                guard let path = live ?? fallback,
-                      let working = CodexSession.isWorking(rollout: path) else { continue }
-                // Bound to the card only when it is surely this card's: written since its Codex was
-                // seen starting, or held open by a process in its pane. Without either (a FleetView
-                // launched under an already-running Codex) the newest unclaimed rollout in the folder
-                // may be another conversation, and once bound, the commit ledger would credit that
-                // conversation's commits to this card for good.
-                let bind = live.flatMap { live -> String? in
-                    if t.started != nil || live == t.stored { return live }
-                    guard let tmuxPath else { return nil }
-                    return CodexSession.heldOpen(live, tmuxPath: tmuxPath, sessionName: t.session, card: t.id)
-                        ? live : nil
+                let pane = panes[t.session]
+                if pane?.isShell == true {
+                    if t.launch.map({ Date().timeIntervalSince($0) > 2 }) ?? true {
+                        results.append((t, nil, nil, nil))
+                    }
+                    continue
                 }
-                verdicts.append((t.id, working, bind))
+                let launches = targets.reduce(into: [String: Date]()) { dates, other in
+                    if t.cwd == other.cwd && t.home == other.home { dates[other.id.uuidString] = other.launch }
+                }
+                guard let path = CodexSession.resolve(t, pane: pane, claimed: taken, launches: launches),
+                      let progress = CodexSession.snapshot(path) else { continue }
+                taken.insert(path)
+                var approval: Bool?
+                if let tmux, pane != nil, progress.working == true || checkingApproval.contains(t.id) {
+                    approval = RemoteServer.capturePane(tmux, session: t.session, lines: 0)
+                        .map(CodexRollout.approvalVisible)
+                }
+                results.append((t, path, progress, approval))
             }
             Task { @MainActor in
                 guard let self else { return }
                 self.codexRefreshInFlight = false
-                var bound = false
-                for (id, working, bind) in verdicts {
-                    guard let i = self.terminals.firstIndex(where: { $0.id == id }) else { continue }
-                    // The rollout is written down as the card's conversation, as a hook would have.
-                    // `sp-codex` cards never had it otherwise — their hooks cannot be trusted, so
-                    // nothing ever reported a path — and everything that reads `transcriptPath`
-                    // (the commit ledger above all: an `sp-codex` card was credited with none of
-                    // its commits, 2026-11-17) took them for cards with no conversation at all.
-                    if let bind, self.terminals[i].transcriptPath != bind,
-                       !self.terminals.contains(where: { $0.id != id && $0.transcriptPath == bind }) {
-                        self.terminals[i].transcriptPath = bind
-                        bound = true
+                var changed = false
+                for (target, path, progress, approval) in results {
+                    let id = target.id
+                    // A close, a new command, or a hook can win the race with a disk read.
+                    guard let i = self.terminals.firstIndex(where: { $0.id == id }),
+                          self.terminals[i].agentKind == .codex, self.terminals[i].status.isOpen,
+                          self.agentStarted[id]?.at == target.launch,
+                          self.terminals[i].transcriptPath == target.stored else { continue }
+                    guard let path, let progress else {
+                        self.agentStarted[id] = nil
+                        self.enterStatus(.shell, at: i)
+                        continue
                     }
-                    // Re-check the guard: this is one poll behind now, and the terminal may have
-                    // been closed or raised a prompt while the disk was being read.
-                    guard self.terminals[i].status != .closed, self.terminals[i].status != .needsYou else { continue }
+                    if target.stored != path {
+                        self.terminals[i].transcriptPath = path
+                        changed = true
+                    }
+                    let sid = CodexTree.sessionId(fromRollout: path)
+                    if self.terminals[i].sessionId != sid { self.terminals[i].sessionId = sid }
+                    let previous = self.codexProgress[id]
+                    if previous?.path != path || previous?.bytes != progress.bytes {
+                        self.codexProgress[id] = (path, progress.bytes)
+                        if let prompt = progress.prompt, self.terminals[i].lastPrompt != prompt {
+                            self.terminals[i].lastPrompt = prompt
+                            changed = true
+                        }
+                        if previous?.path == path { self.noteHookActivity(at: i) }
+                        self.refreshTokens(id, path: path, force: true)
+                    }
+                    if approval == true && self.terminals[i].status != .needsYou {
+                        self.codexScreenApproval.insert(id)
+                        self.enterStatus(.needsYou, at: i)
+                    }
+                    if self.terminals[i].status == .needsYou {
+                        // Only dismiss our own screen signal. A worker hook owns its approval.
+                        guard approval == false, self.codexScreenApproval.remove(id) != nil else { continue }
+                    }
+                    guard let working = progress.working else { continue }
                     let next: TermStatus = working ? .working : .idle
                     if self.terminals[i].status != next { self.enterStatus(next, at: i) }
                 }
-                if bound { self.save() }
+                if changed { self.refreshTreeChips(); self.save() }
             }
         }
     }
@@ -869,10 +885,29 @@ final class AppState: ObservableObject {
         if let w = p.treePanelWidth { treePanelWidth = min(720, max(380, w)) }
         // Rebuild each terminal's token curve from its transcript (background; badge shows meanwhile).
         for t in terminals { if let tp = t.transcriptPath { refreshTokens(t.id, path: tp) } }
-        // Cards saved while the hook still let injected text through (a task notification's XML)
-        // get their real last question back from the transcript.
-        for t in terminals where !t.lastPrompt.isEmpty && PromptText.clean(t.lastPrompt) == nil {
+        for t in terminals where t.agentKind == .codex || (!t.lastPrompt.isEmpty && PromptText.clean(t.lastPrompt) == nil) {
             if let tp = t.transcriptPath { loadLatestPrompt(termId: t.id, path: tp) }
+        }
+        recoverMissingCodexSessions()
+    }
+
+    private func recoverMissingCodexSessions() {
+        let missing = Set(terminals.filter { $0.agentKind == .codex && lastSessionFile(for: $0) == nil }.map(\.id))
+        guard !missing.isEmpty else { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let recovered = CodexRecovery.recover(missing)
+            Task { @MainActor in
+                guard let self else { return }
+                for (id, path) in recovered {
+                    guard let i = self.terminals.firstIndex(where: { $0.id == id }),
+                          self.terminals[i].agentKind == .codex, self.agentStarted[id] == nil,
+                          self.lastSessionFile(for: self.terminals[i]) == nil else { continue }
+                    self.terminals[i].transcriptPath = path
+                    self.loadLatestPrompt(termId: id, path: path)
+                    self.refreshTokens(id, path: path, force: true)
+                    self.save()
+                }
+            }
         }
     }
 
@@ -1153,6 +1188,12 @@ final class AppState: ObservableObject {
     /// the cwd, which is a fine guess for a *live* terminal and a bad one here — for a closed card
     /// it is as likely to be a conversation some other terminal started since.
     func lastSessionFile(for t: TerminalSession) -> String? {
+        if t.agentKind == .codex {
+            if let path = t.transcriptPath, AgentHome.isCodex(path),
+               FileManager.default.fileExists(atPath: path) { return path }
+            guard let path = hookSessionPath(for: t.id), AgentHome.isCodex(path) else { return nil }
+            return path
+        }
         if let p = hookSessionPath(for: t.id) { return p }
         if let p = t.transcriptPath, FileManager.default.fileExists(atPath: p) { return p }
         return nil
@@ -1385,7 +1426,7 @@ final class AppState: ObservableObject {
     @discardableResult
     func closeAllTerminals(reason: String) -> Int {
         let open = openTerminalCount
-        let live = remote.available ? remote.liveSessions().count : 0
+        let live = remote.liveSessions().count
         guard open > 0 || live > 0 else { return 0 }
         let count = max(open, live)
         audited(AuditIntent("terminal.close_all",
@@ -1464,7 +1505,7 @@ final class AppState: ObservableObject {
                 terminals[i].windowHidden = nil
             }
         }
-        guard remote.available else { return }
+        guard remote.tmuxPath != nil else { return }
         let live = remote.liveSessions()
         guard !live.isEmpty else { return }
         var reattached = 0
@@ -1500,7 +1541,7 @@ final class AppState: ObservableObject {
         guard let src = terminals.first(where: { $0.id == id }) else { return }
         let clusterId = ensureCluster(for: id)
 
-        let livePath = !blank ? (hookSessionPath(for: id) ?? src.transcriptPath) : nil
+        let livePath = !blank ? lastSessionFile(for: src) : nil
         let onDisk = livePath.map { FileManager.default.fileExists(atPath: $0) } == true
 
         // Codex forks natively now, and a duplicate is exactly the case it covers — a branch from
@@ -1536,7 +1577,7 @@ final class AppState: ObservableObject {
         let createdAt = Date()
         let tmuxPath = remote.tmuxPath
         let srcSession = RemoteServer.sessionName(for: id)
-        let srcTranscript = hookSessionPath(for: id) ?? src.transcriptPath
+        let srcTranscript = lastSessionFile(for: src)
         if let i = terminals.firstIndex(where: { $0.id == newT.id }) { terminals[i].forkedFrom = srcTranscript }
         let termCwd = src.cwd
         let srcSubPool = src.subPool
@@ -2200,6 +2241,12 @@ final class AppState: ObservableObject {
     /// `PreToolUse`/`PostToolUse` restate `working` many times per turn, and restarting on each
     /// would report the age of the last tool call instead of the run.
     func enterStatus(_ s: TermStatus, at idx: Int) {
+        if s == .closed || s == .exited || s == .shell {
+            let id = terminals[idx].id
+            agentStarted[id] = nil
+            codexProgress[id] = nil
+            codexScreenApproval.remove(id)
+        }
         switch s {
         case .working:
             if terminals[idx].runningSince == nil { terminals[idx].runningSince = runStart(at: idx) }
@@ -2459,6 +2506,13 @@ final class AppState: ObservableObject {
             } else if let tp = ev.transcriptPath {
                 loadLatestPrompt(termId: uid, path: tp)           // resume/compact/clear → recover latest prompt
             }
+        case "ShellCommandDone":
+            if let command = ev.cmdId, agentStarted[uid]?.cmdID == command {
+                agentStarted[uid] = nil
+                if terminals[idx].agentKind == .codex && terminals[idx].status.isOpen {
+                    enterStatus(.shell, at: idx)
+                }
+            }
         case "ShellCommand":
             // Which Codex is starting is read first, quiet or not. For `sp-codex`, whose hooks never
             // fire (see CodexHookInstaller), this command line is the only word the card ever gets
@@ -2466,10 +2520,13 @@ final class AppState: ObservableObject {
             // Not for Claude: its hooks say which CLI ran which conversation, and a command line only
             // says what was typed — `claude update` in an `sp-claude` card would relabel the card.
             if let c = ev.command, let home = AgentHome.launched(by: c) {
-                agentStarted[uid] = (Date(), c)
+                agentStarted[uid] = (Date(), c, ev.cwd ?? terminals[idx].cwd, ev.cmdId)
+                codexProgress[uid] = nil
                 if home.kind == .codex {
                     terminals[idx].agentKind = .codex
                     terminals[idx].subPool = home.viaSubPool
+                    enterStatus(.idle, at: idx)
+                    break
                 }
             }
             // A plain (non-claude) command ran at the zsh prompt → back to "shell", show the command.
@@ -2496,6 +2553,7 @@ final class AppState: ObservableObject {
             guard let prompt = Transcript.latestUserPrompt(path: path), !prompt.isEmpty else { return }
             Task { @MainActor in
                 guard let self, let i = self.terminals.firstIndex(where: { $0.id == termId }) else { return }
+                guard self.terminals[i].transcriptPath == path else { return }
                 self.terminals[i].lastPrompt = prompt
                 self.save()
             }
@@ -2518,11 +2576,12 @@ final class AppState: ObservableObject {
         let prev = lastParsedTranscriptSize[termId]
         Self.tokenQueue.async { [weak self] in
             let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? Int
-            if let size, let prev, size == prev { return }
+            if !force, let size, let prev, size == prev { return }
             let series = TokenUsage.series(path: path).map { TokenSample(t: $0.t, newTokens: $0.cumulativeNew) }
             let total = series.last?.newTokens ?? 0
             Task { @MainActor in
                 guard let self else { return }
+                if AgentHome.isCodex(path), self.terminals.first(where: { $0.id == termId })?.transcriptPath != path { return }
                 if let size { self.lastParsedTranscriptSize[termId] = size }
                 self.pendingTokens[termId] = (series, total)
                 self.queueLive(now: force)
@@ -2931,32 +2990,16 @@ final class AppState: ObservableObject {
     /// conversation belonging to a completely different one.
     func transcriptPath(for id: UUID) -> String? {
         guard let t = terminals.first(where: { $0.id == id }) else { return nil }
-        // Codex is resolved from its rollouts FIRST, ahead of the hook pointer, because that pointer
-        // goes stale and stays stale: Codex silently skips hooks it has not been told to trust (see
-        // CodexSession), and once they stop firing the pointer is frozen at whatever rollout was
-        // current at the time while Codex goes on to open new ones. One terminal here was pinned to
-        // a rollout from two days earlier and the web chat showed that conversation instead of the
-        // live one. The rollouts cannot go stale — asking them is what makes a running session
-        // correct — and when hooks ARE working both answers are the same file anyway.
+        // A single resolver binds the card off the main thread. Guessing a second time
+        // here used to make the web chat differ from the card and the resume target.
         if t.agentKind == .codex {
-            let claimed = Set(terminals.filter { $0.id != id }.compactMap { $0.transcriptPath })
-            // Two seconds of slack: the shell reports the command as it starts, and Codex can
-            // touch its rollout within the same second.
-            let started = agentStarted[id]
-            let since = started?.at.addingTimeInterval(-2)
-            if let live = CodexSession.currentRollout(cwd: t.cwd, excluding: claimed,
-                                                      home: t.subPool.map { AgentHome(kind: .codex, subPool: $0) },
-                                                      since: since) {
-                return live
+            guard let path = lastSessionFile(for: t), AgentHome.isCodex(path) else { return nil }
+            if let started = agentStarted[id], t.status.isOpen,
+               codexProgress[id]?.path != path,
+               !Self.continues(path, since: started.at.addingTimeInterval(-2), command: started.command) {
+                return nil
             }
-            // Started, and has written nothing since: a conversation with nothing in it yet. The
-            // pointer and the card still name the one that ran here before — this card's, but not
-            // what it is doing now — so they count only if that one went on after the start, or is
-            // the one the command resumed (a reopen types `codex resume <id>`).
-            if let started, let since {
-                return [hookSessionPath(for: id), t.transcriptPath].compactMap { $0 }
-                    .first { Self.continues($0, since: since, command: started.command) }
-            }
+            return path
         }
         // The pointer hook.sh writes for this terminal wins for Claude: it is rewritten on every
         // hook event, so it survives a missed event or a `--resume` that switched sessions.
@@ -3018,7 +3061,7 @@ final class AppState: ObservableObject {
     nonisolated static func continues(_ rollout: String, since: Date, command: String) -> Bool {
         if (CodexSession.modified(rollout) ?? .distantPast) >= since { return true }
         let sid = CodexTree.sessionId(fromRollout: rollout)
-        return !sid.isEmpty && command.contains(sid)
+        return CodexRollout.resumedID(command) == sid
     }
 
     /// The Claude session this terminal's hook last named, whether or not its file exists yet —
@@ -3158,7 +3201,7 @@ final class AppState: ObservableObject {
         }
         // One cached list-sessions so a "closed" terminal whose tmux session is still alive stays
         // openable (reattach from the web) — not one has-session call per terminal.
-        let live = remote.available ? remote.liveSessions() : []
+        let live = remote.liveSessions()
         let terms = terminals.map { t in
             let trig = triggers(for: t)
             return WebSnapshot.Term(id: t.id.uuidString, name: t.name, projectId: t.projectId.uuidString,

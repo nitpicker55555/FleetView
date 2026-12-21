@@ -1,9 +1,10 @@
 import Foundation
 
-/// Reads a Claude Code transcript JSONL to recover the latest user-typed prompt — used when a
+/// Reads a Claude Code or Codex transcript JSONL to recover the latest user-typed prompt — used when a
 /// terminal resumes an existing session (the UserPromptSubmit hook only fires for *new* prompts).
 enum Transcript {
     static func latestUserPrompt(path: String) -> String? {
+        if AgentHome.isCodex(path) { return CodexSession.snapshot(path)?.prompt }
         guard let data = FileManager.default.contents(atPath: path),
               let text = String(data: data, encoding: .utf8) else { return nil }
 

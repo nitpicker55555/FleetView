@@ -22,8 +22,8 @@ struct AskSpec: Sendable {
 ///
 /// Each terminal runs inside a private tmux session (see `TmuxSpec`). The local SwiftTerm window is
 /// one attached client; `ttyd` (bundled xterm.js) is another. Both mirror the same session, so what
-/// you see and type on the web is exactly what's in the desktop window. tmux + ttyd are external
-/// tools — if either is missing, terminals fall back to a plain shell and remote access is disabled.
+/// you see and type on the web is exactly what's in the desktop window. Only the web client needs ttyd.
+/// Local windows can persist and reattach with tmux alone.
 @MainActor
 final class RemoteServer {
     /// Dedicated tmux socket so FleetView's server never collides with the user's own tmux.
@@ -316,7 +316,7 @@ final class RemoteServer {
         // Codex's counterpart is `exec fork`: `exec resume` would continue the live thread itself
         // and write the question into the conversation the terminal is in the middle of. And
         // `--ephemeral`, or the fork's rollout — same cwd, newest — becomes what the card is
-        // attributed to (`CodexSession.currentRollout`) until the real thread writes again.
+        // attributed to (`CodexSession.resolve`) until the real thread writes again.
         let tool = spec.agent == "codex"
             ? spec.command + #" exec fork --ephemeral "$FV_SID" "$FV_Q""#
             : spec.command + #" -p --resume "$FV_SID" --fork-session "$FV_Q""#
@@ -513,6 +513,27 @@ final class RemoteServer {
     nonisolated private static func spawnTmux(_ tmuxPath: String, _ args: [String],
                                   timeout: TimeInterval, capture: Bool = false) -> String {
         runTmux(tmuxPath, args, timeout: timeout, capture: capture) ?? ""
+    }
+
+    struct Pane {
+        let pid: pid_t
+        let command: String
+        let title: String
+        var isShell: Bool { ["zsh", "bash", "fish", "sh", "nu", "tcsh"].contains(command) }
+    }
+
+    /// One bounded query for the entire fleet. App-server holds the rollout open outside
+    /// the pane, but the TUI still sets the pane title to the active thread's name.
+    nonisolated static func panes(_ path: String) -> [String: Pane] {
+        let args = ["list-panes", "-a", "-F", "#{session_name}\t#{pane_pid}\t#{pane_current_command}\t#{pane_title}"]
+        guard let text = runTmux(path, args, timeout: tmuxTimeout, capture: true) else { return [:] }
+        var result: [String: Pane] = [:]
+        for line in text.split(separator: "\n") {
+            let fields = line.split(separator: "\t", maxSplits: 3, omittingEmptySubsequences: false)
+            guard fields.count == 4, let pid = pid_t(fields[1]) else { continue }
+            result[String(fields[0])] = Pane(pid: pid, command: String(fields[2]), title: String(fields[3]))
+        }
+        return result
     }
 
     /// `spawnTmux` that tells "tmux answered" from "tmux never answered": nil when it could not be

@@ -19,6 +19,15 @@ func suite<T: XCTestCase>(_ name: String,
 }
 
 let suites: [(String, [Test])] = [
+    suite("Codex live rollouts", CodexRolloutTests.self, [
+        ("interactive CLI sources", CodexRolloutTests.testSources),
+        ("long turns, partial UTF-8 and follow-ups", CodexRolloutTests.testLivePrompt),
+        ("legacy events and file replacement", CodexRolloutTests.testLegacyAndReplacement),
+        ("clipboard attachments", CodexRolloutTests.testScreenshotPrompt),
+        ("resume IDs and pane titles", CodexRolloutTests.testIdentity),
+        ("unambiguous recovery", CodexRolloutTests.testRecovery),
+        ("approval choices", CodexRolloutTests.testApproval),
+    ]),
     suite("AuditValue — the wire format", AuditValueTests.self, [
         ("object keys are sorted", AuditValueTests.testObjectKeysAreSorted),
         ("newlines and tabs are escaped", AuditValueTests.testNewlinesAndTabsAreEscaped),
