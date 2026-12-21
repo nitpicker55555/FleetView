@@ -269,10 +269,10 @@ private struct TerminalCard: View, Equatable {
         .simultaneousGesture(
             DragGesture(minimumDistance: 6, coordinateSpace: .named("fleet"))
                 .onChanged { value in state.dragChanged(terminal.id, to: value.location) }
-                .onEnded { value in state.dragEnded(at: value.location) }
+                .onEnded { value in state.dragEnded(terminal.id, at: value.location) }
         )
         .animation(.easeOut(duration: 0.12), value: hovering)
-        .contextMenu { menuItems(inMenu: false) }
+        .contextMenu { menuItems }
     }
 
     private var cardFill: Color {
@@ -373,34 +373,28 @@ private struct TerminalCard: View, Equatable {
         .frame(height: 32, alignment: .top)
     }
 
-    /// Whose it is, and what it has cost — then the actions, on hover.
-    ///
-    /// The card is a fixed 280 wide, and an id, an agent, a token count, a trigger chip and a commit
-    /// chip together already fill it. The actions used to hold their place while invisible, and the
-    /// token count — the one thing here free to shrink — was squeezed into two lines ("9." over "…").
-    /// So the actions take room only while shown, every item keeps to one line, and when they still
-    /// do not fit the token count gives way first (it is in the agent mark's tooltip then), the id
-    /// chip second: the chips are what get clicked.
+    /// Keep the copy target in the same place when the phone button appears.
+    /// Shorten the counters before taking any space away from the UUID.
     private var footer: some View {
         HStack(spacing: 8) {
+            idChip.layoutPriority(1)
             ViewThatFits(in: .horizontal) {
-                badges(tokens: true, id: true)
-                badges(tokens: false, id: true)
-                badges(tokens: false, id: false)
+                badges(tokens: true)
+                badges(tokens: false)
+                badges(tokens: false, compact: true)
             }
-            Spacer(minLength: 4)
-            controls
-                .frame(width: hovering ? nil : 0, alignment: .trailing)
-                .clipped()
-                .opacity(hovering ? 1 : 0)
-                .allowsHitTesting(hovering)
+            Spacer(minLength: 0)
+            if hovering {
+                roundButton("iphone", help: L(.cardOpenOnPhone)) {
+                    state.dialog = .webLink(terminalId: terminal.id)
+                }
+            }
         }
         .frame(height: 28)
     }
 
-    private func badges(tokens: Bool, id: Bool) -> some View {
-        HStack(spacing: 8) {
-            if id { idChip }
+    private func badges(tokens: Bool, compact: Bool = false) -> some View {
+        HStack(spacing: compact ? 4 : 8) {
             if terminal.agentKind != .unknown {
                 let name = terminal.agentKind == .claude ? "Claude" : "Codex"
                 AgentMark(kind: terminal.agentKind, tint: container?.fg)
@@ -414,8 +408,8 @@ private struct TerminalCard: View, Equatable {
                     .lineLimit(1).fixedSize()
                     .help(L(.tokensHelp(terminal.newTokens)))
             }
-            triggerChip
-            commitChip
+            triggerChip(compact: compact)
+            commitChip(compact: compact)
         }
     }
 
@@ -423,17 +417,17 @@ private struct TerminalCard: View, Equatable {
     /// wakes it. Shown always, not on hover: a card that looks idle but has a cron behind it is
     /// exactly what this is for. The alarm when anything is timed; an hourglass for work that ends
     /// on its own schedule. A click opens the panel (see TriggersPanel).
-    @ViewBuilder private var triggerChip: some View {
+    @ViewBuilder private func triggerChip(compact: Bool) -> some View {
         let count = facts.triggerCount
         if count > 0 {
             let timed = facts.timedTriggers
             let open = facts.triggersOpen
             HStack(spacing: 3) {
                 Image(systemName: timed > 0 ? "alarm" : "hourglass").font(.system(size: 10, weight: .semibold))
-                Text("\(count)").font(.fvLabelSmall).monospacedDigit()
+                if !compact { Text("\(count)").font(.fvLabelSmall).monospacedDigit() }
             }
             .foregroundColor(open ? (container?.bg ?? Theme.onPrimary) : (container?.fg ?? Theme.primary))
-            .padding(.horizontal, 6).frame(height: 18)
+            .padding(.horizontal, compact ? 4 : 6).frame(height: 18)
             .background(Capsule().fill(open ? (container?.fg ?? Theme.primary) : Color.clear))
             .overlay(Capsule().strokeBorder(container?.fg.opacity(0.5) ?? Theme.primary.opacity(0.6), lineWidth: 1))
             .contentShape(Capsule())
@@ -448,13 +442,13 @@ private struct TerminalCard: View, Equatable {
     /// This card's agent has changed files: how many commits it made, and — after the dot the 提交
     /// page gives uncommitted work — how many files it wrote that nobody has committed. A click lists
     /// both, in whatever repository they are. Absent until it has changed something.
-    @ViewBuilder private var commitChip: some View {
+    @ViewBuilder private func commitChip(compact: Bool) -> some View {
         let n = facts.commits, u = facts.uncommitted
         if n > 0 || u > 0 {
             HStack(spacing: 3) {
                 Image(systemName: "arrow.triangle.branch").font(.system(size: 10, weight: .semibold))
-                if n > 0 { Text("\(n)").font(.fvLabelSmall).monospacedDigit() }
-                if u > 0 {
+                if !compact && n > 0 { Text("\(n)").font(.fvLabelSmall).monospacedDigit() }
+                if !compact && u > 0 {
                     // On a card that has taken a colour the dot takes its ink, as the rest of the
                     // chip does: the warn orange on the running card's deep purple (light theme) or
                     // on the needs-you card's own orange could hardly be seen.
@@ -463,7 +457,7 @@ private struct TerminalCard: View, Equatable {
                 }
             }
             .foregroundColor(container?.fg ?? Theme.primary)
-            .padding(.horizontal, 6).frame(height: 18)
+            .padding(.horizontal, compact ? 4 : 6).frame(height: 18)
             .overlay(Capsule().strokeBorder(container?.fg.opacity(0.5) ?? Theme.primary.opacity(0.6), lineWidth: 1))
             .contentShape(Capsule())
             // High priority, as the trigger chip: the card's own tap (raise) wants this click too.
@@ -473,40 +467,19 @@ private struct TerminalCard: View, Equatable {
         }
     }
 
-    private var controls: some View {
-        HStack(spacing: 4) {
-            roundButton("iphone", help: L(.cardOpenOnPhone)) {
-                state.dialog = .webLink(terminalId: terminal.id)
-            }
-            Menu { menuItems(inMenu: true) } label: {
-                Image(systemName: "ellipsis").font(.system(size: 13))
-                    .foregroundColor(fgSecondary)
-                    .frame(width: 28, height: 28)
-                    .background(roundFill).clipShape(Circle())
-            }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .help(L(.more))
-        }
-    }
-
     private var roundFill: Color {
         container.map { $0.fg.opacity(0.12) } ?? Theme.surfaceContainerHighest
     }
 
-    /// The card's actions, for its context menu and for its ⋯ menu.
-    @ViewBuilder private func menuItems(inMenu: Bool) -> some View {
-        if inMenu {
-            if terminal.status.isOpen {
-                Button(L(.cardRaise)) { state.raiseTerminal(terminal.id) }
-            } else {
-                Button(L(.cardReopen)) { state.reopenTerminal(terminal.id) }
-            }
-            Button(L(.cardCopyPath)) { copyTranscriptPath() }
-            Divider()
+    @ViewBuilder private var menuItems: some View {
+        if terminal.status.isOpen {
+            Button(L(.cardRaise)) { state.raiseTerminal(terminal.id) }
+        } else {
+            Button(L(.cardReopen)) { state.reopenTerminal(terminal.id) }
         }
-        Button(L(.cardRename)) {
-            if inMenu { state.requestRename(terminal.id) } else { renaming = true }
-        }
+        Button(L(.cardCopyPath)) { copyTranscriptPath() }
+        Divider()
+        Button(L(.cardRename)) { renaming = true }
         Button(facts.treeOpen ? L(.cardCloseTree) : L(.cardOpenTree)) {
             if state.treePanelTerminalId == terminal.id { state.closeSessionTree() }
             else { state.openSessionTree(terminal.id) }
@@ -537,9 +510,6 @@ private struct TerminalCard: View, Equatable {
     }
 
     private func copyTranscriptPath() {
-        // `transcriptPath(for:)`, not the stored `transcriptPath`: it resolves Codex from its
-        // rollouts ahead of the hook pointer, which is the case where the stored value is silently
-        // frozen on a file from days ago.
         if let path = state.transcriptPath(for: terminal.id) {
             copyToClipboard(path)
             flashId("path")

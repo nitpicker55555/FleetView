@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let state = AppState()
     var window: NSWindow!
     var watcher: EventWatcher?
@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                            backing: .buffered, defer: false)
         win.contentMinSize = DashboardView.minimumSize
         win.title = "FleetView"
+        win.delegate = self
         win.center()
         win.isReleasedWhenClosed = false
         win.setFrameAutosaveName("FleetViewMain")
@@ -28,6 +29,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         win.makeKeyAndOrderFront(nil)        // keep the dashboard in front of the reattached windows
         NSApp.activate(ignoringOtherApps: true)
     }
+
+    func windowDidResignKey(_ notification: Notification) { state.cancelDrag() }
+    func windowWillClose(_ notification: Notification) { state.cancelDrag() }
 
     // Closing the dashboard while terminal windows remain keeps the app alive.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

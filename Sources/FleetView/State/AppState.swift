@@ -1646,6 +1646,7 @@ final class AppState: ObservableObject {
     }
 
     private func removeTerminalUnaudited(_ id: UUID) {
+        if draggingTerminalId == id { cancelDrag() }
         // Archive before anything is torn down — `transcriptPath(for:)` needs the terminal to still
         // be in `terminals`, and after this line the session id is unrecoverable.
         if let t = terminals.first(where: { $0.id == id }) { archive(t) }
@@ -2001,6 +2002,8 @@ final class AppState: ObservableObject {
     @Published var hoveredTreeZone = false
 
     @Published var draggingTerminalId: UUID?
+    private var dragReleaseTimer: Timer?
+    private var dragButtonReleased = false
     @Published var dragLocation: CGPoint = .zero      // in the "fleet" coordinate space
     @Published var hoveredZone: DragZone?
     /// What a dragged card would land on, the way an icon dropped on a phone's home screen either
@@ -2035,7 +2038,11 @@ final class AppState: ObservableObject {
     }
 
     func dragChanged(_ id: UUID, to point: CGPoint) {
-        if draggingTerminalId != id { draggingTerminalId = id }
+        if draggingTerminalId != id {
+            if draggingTerminalId != nil { cancelDrag() }
+            draggingTerminalId = id
+            watchDragRelease()
+        }
         dragLocation = point
         hoveredZone = zoneAt(point)
         // The dock's zones win and a card takes what is left: the dock appears *for* this drag and
@@ -2190,26 +2197,44 @@ final class AppState: ObservableObject {
         }
     }
 
-    func dragEnded(at point: CGPoint) {
+    /// SwiftUI can discard the source (e.g. it leaves Running Now mid-drag) without
+    /// delivering onEnded. Watch the physical button only while a card is lifted.
+    /// Two released samples give the normal mouse-up callback time to commit the drop.
+    private func watchDragRelease() {
+        dragButtonReleased = false
+        let timer = Timer(timeInterval: 0.075, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self, self.dragReleaseTimer === timer else { timer.invalidate(); return }
+                let up = NSEvent.pressedMouseButtons & 1 == 0
+                if up && self.dragButtonReleased { self.cancelDrag() }
+                self.dragButtonReleased = up
+            }
+        }
+        dragReleaseTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    func dragEnded(_ id: UUID, at point: CGPoint) {
+        guard draggingTerminalId == id else { return }
         let zone = zoneAt(point)
         // What was highlighted, not what a fresh hit-test says: the drop belongs to the thing the
         // user could see was lit.
-        let drop = clusterDrop
-        let id = draggingTerminalId
-        draggingTerminalId = nil
-        hoveredZone = nil
-        hoveredTreeZone = false
-        clusterDrop = nil
-        guard let id else { return }
+        let drop = boardFrame.contains(point) && !dockFrame.contains(point) ? clusterDrop : nil
+        cancelDrag()
+        guard terminals.contains(where: { $0.id == id }) else { return }
         if let zone { perform(zone, on: id) }
         else if let drop { applyClusterDrop(id, drop) }
     }
 
     func cancelDrag() {
+        dragReleaseTimer?.invalidate()
+        dragReleaseTimer = nil
+        guard draggingTerminalId != nil else { return }
         draggingTerminalId = nil
         hoveredZone = nil
         hoveredTreeZone = false
         clusterDrop = nil
+        zoneFrames.removeAll()
     }
 
     private func zoneAt(_ p: CGPoint) -> DragZone? {

@@ -7,12 +7,9 @@ struct DashboardView: View {
 
     /// The view the main window shows, and the window's minimum size.
     ///
-    /// The hosting view no longer works out the window's minimum and maximum from the board: by
-    /// default it recomputes them after every update, by measuring the whole board at the smallest
-    /// and largest sizes — a second full layout each time a clock ticked or a token count changed,
-    /// ~20% of the main thread spent on it (SnapshotBench, 2026-11-10). The minimum is the one the
-    /// view declares below (`.frame(minWidth:minHeight:)`), set on the window instead.
-    static let minimumSize = NSSize(width: 960, height: 580)
+    /// Keep the window's interactive resize limit in AppKit. A tiled window can
+    /// be narrower, and a second minimum in SwiftUI centres an oversized board.
+    static let minimumSize = NSSize(width: 540, height: 420)
     static func host(_ state: AppState) -> NSHostingView<some View> {
         let host = NSHostingView(rootView: DashboardView().environmentObject(state))
         host.sizingOptions = []
@@ -37,58 +34,65 @@ struct DashboardView: View {
     /// now be dropped on another card, so the board is a target again and has to stay readable.
     private var dashboardBlurred: Bool { state.draggingTerminalId == nil }
 
-    /// The window's width, for `columns`. Zero until the first layout reports it.
-    @State private var windowWidth: Double = 0
-
-    /// The narrowest the board column may be made by widening the sidebar: what the top bar needs
-    /// for its usual controls (measured at ~590 with the snapshot mode's board).
-    static let boardMinWidth: Double = 600
-    /// What a wide tree panel must still leave of the board: enough to drop a turn onto a card.
-    static let boardMinBesideTree: Double = 200
-
-    /// The sidebar and tree widths actually drawn, and how far each can be dragged.
-    ///
-    /// The stored widths are what the user asked for; these are what fits. Without this the row's
-    /// minimum outgrew the window whenever the sidebar was dragged wide or the tree opened in a
-    /// narrow window, and an HStack that overflows is centred — so the sidebar's left edge slid out
-    /// of the window and the tree's right edge with it. The sidebar is sized against the board
-    /// alone, never against the tree, so opening the tree does not move it; with the tree open the
-    /// board gives way instead (see the main column's frame), under the wash.
-    private var columns: (sidebar: Double, sidebarMax: Double, tree: Double, treeMax: Double) {
-        guard windowWidth > 0 else { return (state.sidebarWidth, 520, state.treePanelWidth, 720) }
-        let sidebarMax = min(520, max(180, windowWidth - Self.boardMinWidth - 1))
-        // Folded, it takes nothing, and the tree may have the width it left.
-        let sidebar = state.sidebarHidden ? 0 : min(state.sidebarWidth, sidebarMax)
-        let treeMax = min(720, max(380, windowWidth - sidebar - 2 - Self.boardMinBesideTree))
-        return (sidebar, sidebarMax, min(state.treePanelWidth, treeMax), treeMax)
-    }
-
-    /// The PM column, when it is on and the window has room for it beside a usable board. In a
-    /// narrow window it steps aside on its own rather than leave the board a sliver.
-    /// It also gives way to the tree and the triggers panel rather than leave the board squeezed
-    /// between two columns, and comes back when they close.
-    private var pmDockFits: Bool {
-        guard state.pmDockShown, PMCoordinator.enabled,
-              state.treePanelTerminalId == nil, state.triggersPanelTerminalId == nil else { return false }
-        guard windowWidth > 0 else { return true }
-        return windowWidth - columns.sidebar - PMDock.width >= 480
-    }
-
+    /// Read the viewport, never the size requested by a crowded toolbar or header.
+    /// Constrain both side panels for this pass without overwriting the user's widths.
     var body: some View {
-        let columns = columns
-        HStack(spacing: 0) {
+        GeometryReader { viewport in
+            dashboard(width: viewport.size.width)
+        }
+        .background(Theme.bg)
+        .overlay { treeInspector }     // interactive: text selection + scrolling
+        .overlay { dragOverlay }
+        .overlay { searchOverlay }
+        .overlay { DialogHost() }
+        .animation(.easeOut(duration: 0.16), value: state.dialog)
+        .coordinateSpace(name: "fleet")
+        .onPreferenceChange(BoardFrameKey.self) { state.boardFrame = $0 }
+        .onPreferenceChange(CardFramesKey.self) { state.cardFrames = $0 }
+        .onPreferenceChange(ClusterFramesKey.self) { state.clusterFrames = $0 }
+        .onPreferenceChange(ProjectFramesKey.self) { state.projectFrames = $0 }
+        .sheet(item: $state.nameSheet) { req in
+            NameSheet(request: req).environmentObject(state)
+        }
+        // ⌘F opens search; Tab widens its scope. The session tree binds ⌘F to its own node filter,
+        // which is find-in-this-panel and the right meaning while you are in it — so ⌘F defers to it
+        // and ⌘K stays the accelerator that always reaches search.
+        .background {
+            if state.treePanelTerminalId == nil {
+                Button("") { state.toggleSearch() }
+                    .keyboardShortcut("f", modifiers: .command).hidden()
+            }
+            Button("") { state.toggleSearch() }
+                .keyboardShortcut("k", modifiers: .command).hidden()
+        }
+    }
+
+    private func dashboard(width: CGFloat) -> some View {
+        let treeOpen = state.treePanelTerminalId != nil
+        let inspector = treeOpen ? 380.0 : (state.triggersPanelTerminalId == nil ? 0 : TriggersPanel.width)
+        let boardMinimum = inspector > 0 ? 328.0 : min(600, max(328, width - 232))
+        let room = width - inspector - boardMinimum - 2
+        let sidebarMax = min(520, max(180, room))
+        let showSidebar = !state.sidebarHidden && room >= 180
+        let sidebar = showSidebar ? min(state.sidebarWidth, sidebarMax) : 0
+        let treeMax = min(720, max(380, width - sidebar - 330))
+        let tree = min(state.treePanelWidth, treeMax)
+        let boardWidth = width - sidebar - (showSidebar ? 1 : 0) - (treeOpen ? tree : inspector)
+        let pmDockFits = state.pmDockShown && PMCoordinator.enabled && inspector == 0
+            && boardWidth >= PMDock.width + 481
+        return HStack(spacing: 0) {
             let receded = dashboardReceded
             HStack(spacing: 0) {
-                if !state.sidebarHidden {
+                if showSidebar {
                     HStack(spacing: 0) {
-                        Sidebar().frame(width: columns.sidebar)
-                        SidebarDivider(width: columns.sidebar, maxWidth: columns.sidebarMax)
+                        Sidebar().frame(width: sidebar)
+                        SidebarDivider(width: sidebar, maxWidth: sidebarMax)
                     }
                     .transition(.move(edge: .leading))
                 }
                 VStack(spacing: 0) {
                     DynamicPanel()      // agent-authored dynamic UI — tops the content column, beside the sidebar
-                    TopBar()
+                    TopBar(width: boardWidth)
                     // A peer's board replaces this Mac's rather than floating over it: the two look
                     // alike enough that anything less than taking the whole column would leave you
                     // unsure which fleet you are looking at — and these boards start terminals.
@@ -120,9 +124,9 @@ struct DashboardView: View {
             }
             .receded(receded, blurred: dashboardBlurred)
             if state.treePanelTerminalId != nil {
-                TreePanelDivider(width: columns.tree, maxWidth: columns.treeMax)
+                TreePanelDivider(width: tree, maxWidth: treeMax)
                 SessionTreePanel(model: state.treeModel)
-                    .frame(width: columns.tree)
+                    .frame(width: tree)
                     .transition(.move(edge: .trailing))
             } else if let id = state.triggersPanelTerminalId {
                 // Beside the board rather than over it, and the board stays live: the panel is
@@ -133,40 +137,12 @@ struct DashboardView: View {
                     .transition(.move(edge: .trailing))
             }
         }
-        .background(GeometryReader { g in
-            Color.clear.preference(key: WindowWidthKey.self, value: g.size.width)
-        })
-        .onPreferenceChange(WindowWidthKey.self) { windowWidth = $0 }
-        .animation(.easeOut(duration: 0.22), value: state.treePanelTerminalId != nil)
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
+        .clipped()
+        .animation(.easeOut(duration: 0.22), value: treeOpen)
         .animation(.easeOut(duration: 0.22), value: state.triggersPanelTerminalId != nil)
         .animation(.easeOut(duration: 0.22), value: state.sidebarHidden)
         .animation(.easeOut(duration: 0.22), value: pmDockFits)
-        .background(Theme.bg)
-        .frame(minWidth: Self.minimumSize.width, minHeight: Self.minimumSize.height)
-        .overlay { treeInspector }     // interactive: text selection + scrolling
-        .overlay { dragOverlay }
-        .overlay { searchOverlay }
-        .overlay { DialogHost() }
-        .animation(.easeOut(duration: 0.16), value: state.dialog)
-        .coordinateSpace(name: "fleet")
-        .onPreferenceChange(BoardFrameKey.self) { state.boardFrame = $0 }
-        .onPreferenceChange(CardFramesKey.self) { state.cardFrames = $0 }
-        .onPreferenceChange(ClusterFramesKey.self) { state.clusterFrames = $0 }
-        .onPreferenceChange(ProjectFramesKey.self) { state.projectFrames = $0 }
-        .sheet(item: $state.nameSheet) { req in
-            NameSheet(request: req).environmentObject(state)
-        }
-        // ⌘F opens search; Tab widens its scope. The session tree binds ⌘F to its own node filter,
-        // which is find-in-this-panel and the right meaning while you are in it — so ⌘F defers to it
-        // and ⌘K stays the accelerator that always reaches search.
-        .background {
-            if state.treePanelTerminalId == nil {
-                Button("") { state.toggleSearch() }
-                    .keyboardShortcut("f", modifiers: .command).hidden()
-            }
-            Button("") { state.toggleSearch() }
-                .keyboardShortcut("k", modifiers: .command).hidden()
-        }
     }
 
     /// Search floats over the whole board rather than docking beside a terminal: a hit can come
@@ -756,32 +732,49 @@ struct TopBar: View {
     private var working: Int { state.terminals.filter { $0.status == .working }.count }
     private var needs: Int { state.terminals.filter { $0.status == .needsYou }.count }
 
+    let width: CGFloat
+
     var body: some View {
-        HStack(spacing: 8) {
-            sidebarButton
-            // Which fleet you are looking at comes first: everything to the right acts on it.
-            if state.peerStripVisible {
-                PeerStrip(fleet: state.peerFleet)
-            } else {
-                peersButton
+        let compact = width < 600
+        let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                             : AnyLayout(HStackLayout(spacing: 8))
+        ScrollView(.horizontal, showsIndicators: false) {
+            layout {
+                HStack(spacing: 8) {
+                    sidebarButton
+                    if state.peerStripVisible {
+                        PeerStrip(fleet: state.peerFleet)
+                    } else {
+                        peersButton
+                    }
+                    Spacer(minLength: 4)
+                    if needs > 0 { statusBadge(.needsYou, needs) }
+                    if working > 0 { statusBadge(.working, working) }
+                    jobsButton
+                    updateButton
+                    if width >= 820 || (compact && width >= 440) {
+                        searchField
+                    } else {
+                        barButton("magnifyingglass", on: state.searchOpen, help: L(.topSearchHelp)) {
+                            state.toggleSearch()
+                        }
+                    }
+                }
+                HStack(spacing: width < 380 ? 4 : 8) {
+                    recentProjectsButton
+                    fleetTriggersButton
+                    markFilterButton
+                    recentStripButton
+                    webButton
+                    if PMCoordinator.enabled { pmDockButton }
+                    settingsButton
+                    powerButton
+                }
             }
-            Spacer(minLength: 12)
-            if needs > 0 { statusBadge(.needsYou, needs) }
-            if working > 0 { statusBadge(.working, working) }
-            jobsButton
-            updateButton
-            searchField
-            recentProjectsButton
-            fleetTriggersButton
-            markFilterButton
-            recentStripButton
-            webButton
-            if PMCoordinator.enabled { pmDockButton }
-            settingsButton
-            powerButton
+            .padding(.horizontal, compact ? 12 : 18)
+            .frame(minWidth: max(0, width - 2), alignment: .leading)
         }
-        .padding(.leading, 20).padding(.trailing, 16)
-        .frame(height: 64)
+        .frame(height: compact ? 96 : 64)
         .background(Theme.surface)
     }
 
@@ -790,13 +783,14 @@ struct TopBar: View {
     /// they are not.
     private func barButton(_ symbol: String, text: String? = nil, on: Bool = false, help: String,
                            _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let label = width < 380 ? nil : text
+        return Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: symbol).font(.system(size: 14))
-                if let text { Text(text).font(.fvLabel).monospacedDigit() }
+                if let label { Text(label).font(.fvLabel).monospacedDigit() }
             }
             .foregroundColor(on ? Theme.onSecondaryContainer : Theme.onSurfaceVariant)
-            .padding(.horizontal, text == nil ? 0 : 14)
+            .padding(.horizontal, label == nil ? 0 : 14)
             .frame(minWidth: Theme.controlHeight, minHeight: Theme.controlHeight)
             .background(on ? Theme.secondaryContainer : Theme.surfaceContainerHigh)
             .clipShape(Capsule())
@@ -1162,7 +1156,8 @@ struct BoardFlow: Layout {
     var columns: Int?
 
     private func rows(_ width: CGFloat, _ subviews: Subviews) -> (n: Int, cell: CGFloat, heights: [CGFloat]) {
-        let n = columns ?? BoardGrid.columnCount(in: width)
+        let fit = BoardGrid.columnCount(in: width)
+        let n = min(columns ?? fit, fit)
         // Narrower only when not even one card fits: the board squeezed beside a wide tree, where
         // it is under the wash anyway.
         let cell = min(BoardGrid.card, width)
@@ -1312,6 +1307,15 @@ struct RecentStrip: View {
     @EnvironmentObject var state: AppState
 
     private static let limit = 6
+    @State private var trayWidth: CGFloat = 0
+
+    /// A partial card looks like a clipped board after a resize. Snap the viewport
+    /// to complete columns, and align scroll stops to the same grid.
+    private var visibleWidth: CGFloat? {
+        guard trayWidth > 0 else { return nil }
+        let count = CGFloat(BoardGrid.columnCount(in: trayWidth))
+        return min(trayWidth, count * (BoardGrid.card + BoardGrid.spacing) - BoardGrid.spacing)
+    }
 
     private var recent: [TerminalSession] {
         state.visible(state.terminals.filter {
@@ -1330,7 +1334,7 @@ struct RecentStrip: View {
         if state.showRecentStrip && !recent.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 ZoneHeader(icon: "clock.arrow.circlepath", title: L(.zoneRecent), count: recent.count)
-                ScrollView(.horizontal, showsIndicators: false) {
+                ScrollView(.horizontal) {
                     // Cards at the grid's width and spacing, so the first row of them lands on the
                     // board's columns; the rest scroll.
                     HStack(alignment: .top, spacing: BoardGrid.spacing) {
@@ -1342,11 +1346,16 @@ struct RecentStrip: View {
                             .frame(width: BoardGrid.card)
                         }
                     }
+                    .scrollTargetLayout()
                     // A focus ring that a tight clip would cut.
                     .padding(.vertical, 2)
                 }
+                .scrollTargetBehavior(.viewAligned)
+                .frame(width: visibleWidth)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { trayWidth = $0 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .padding(BoardGrid.wrapInset)
             .background(Theme.surfaceContainerLow)
             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.sheet))
@@ -1535,6 +1544,22 @@ struct ProjectSection: View {
     }
 
     private var header: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                projectInfo
+                Spacer(minLength: 10)
+                projectActions
+            }
+            .frame(height: 40)
+            VStack(alignment: .leading, spacing: 4) {
+                projectInfo
+                projectActions
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var projectInfo: some View {
         HStack(spacing: 12) {
             HStack(spacing: 4) {
                 Image(systemName: "line.3.horizontal")
@@ -1607,42 +1632,43 @@ struct ProjectSection: View {
                     .foregroundColor(Theme.onPrimary).padding(.horizontal, 8).padding(.vertical, 2)
                     .background(Theme.primary).clipShape(Capsule()).transition(.opacity)
             }
-            Spacer(minLength: 10)
-            // Standard icon buttons: no container on any of them (a row's controls either all have
-            // one or none do). Hidden when there is nothing behind them.
-            HStack(spacing: 2) {
-                if skillCount > 0 {
-                    iconButton("wand.and.stars", count: skillCount, on: showSkills,
-                               help: showSkills ? L(.projHideSkills) : L(.projSkills(skillCount))) {
-                        withAnimation(.easeOut(duration: 0.18)) { showSkills.toggle() }
-                        if showSkills {
-                            skills = ProjectSkills.scan(projectPath: project.path)
-                            skillCount = skills.count
-                        }
+        }
+    }
+
+    private var projectActions: some View {
+        // Standard icon buttons: no container on any of them (a row's controls either all have
+        // one or none do). Hidden when there is nothing behind them.
+        HStack(spacing: 2) {
+            if skillCount > 0 {
+                iconButton("wand.and.stars", count: skillCount, on: showSkills,
+                           help: showSkills ? L(.projHideSkills) : L(.projSkills(skillCount))) {
+                    withAnimation(.easeOut(duration: 0.18)) { showSkills.toggle() }
+                    if showSkills {
+                        skills = ProjectSkills.scan(projectPath: project.path)
+                        skillCount = skills.count
                     }
-                }
-                if case let n = archivedCount, n > 0 {
-                    iconButton("archivebox", count: n, help: L(.projArchived(n))) {
-                        state.openArchive(projectId: project.id)
-                    }
-                }
-                if state.hasTokenChart(project.id) {
-                    iconButton("chart.bar.xaxis", on: showChart,
-                               help: showChart ? L(.projHideChart) : L(.projShowChart)) {
-                        withAnimation(.easeOut(duration: 0.18)) { showChart.toggle() }
-                    }
-                }
-                // The project's file window — not a Finder button: a double-click on the project's
-                // name already opens Finder. This is where the files are read and edited in-app.
-                iconButton("folder", help: L(.projFiles)) { FileWindows.shared.open(project, app: state) }
-                iconButton("plus", help: L(.projNewTerminal)) { state.requestNewTerminal(projectId: project.id) }
-                // Closes the project on this board only: its folder and its conversations stay.
-                iconButton("xmark", help: L(.projRemove)) {
-                    state.removeProject(project.id)
                 }
             }
+            if case let n = archivedCount, n > 0 {
+                iconButton("archivebox", count: n, help: L(.projArchived(n))) {
+                    state.openArchive(projectId: project.id)
+                }
+            }
+            if state.hasTokenChart(project.id) {
+                iconButton("chart.bar.xaxis", on: showChart,
+                           help: showChart ? L(.projHideChart) : L(.projShowChart)) {
+                    withAnimation(.easeOut(duration: 0.18)) { showChart.toggle() }
+                }
+            }
+            // The project's file window — not a Finder button: a double-click on the project's
+            // name already opens Finder. This is where the files are read and edited in-app.
+            iconButton("folder", help: L(.projFiles)) { FileWindows.shared.open(project, app: state) }
+            iconButton("plus", help: L(.projNewTerminal)) { state.requestNewTerminal(projectId: project.id) }
+            // Closes the project on this board only: its folder and its conversations stay.
+            iconButton("xmark", help: L(.projRemove)) {
+                state.removeProject(project.id)
+            }
         }
-        .frame(height: 40)
     }
 
     private func glyphCount(_ status: TermStatus, _ n: Int) -> some View {
@@ -1853,11 +1879,6 @@ struct EmptyState: View {
 }
 
 // MARK: - Session-tree drag plumbing
-
-struct WindowWidthKey: PreferenceKey {
-    static var defaultValue: Double = 0
-    static func reduce(value: inout Double, nextValue: () -> Double) { value = max(value, nextValue()) }
-}
 
 /// The fleet board's frame in the "fleet" space — the standalone drop target for tree nodes.
 struct BoardFrameKey: PreferenceKey {
