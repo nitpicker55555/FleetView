@@ -300,6 +300,21 @@ enum Snapshot {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
             grab()
         }
+        // A dragged divider leaves a fractional width. Integer widths missed a
+        // regression where reopening the sidebar pulled the whole toolbar left.
+        // The power button should stay at the right edge in all three strips.
+        window.setContentSize(NSSize(width: 1423, height: size.height))
+        state.sidebarWidth = 323.17578125
+        for (stage, hidden) in [("open", false), ("hidden", true), ("restored", false)] {
+            state.sidebarHidden = hidden
+            RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+            let top = NSRect(x: 0, y: host.isFlipped ? 0 : host.bounds.height - 64,
+                             width: host.bounds.width, height: 64)
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: top) else { continue }
+            host.cacheDisplay(in: top, to: rep)
+            try? rep.representation(using: .png, properties: [:])?
+                .write(to: URL(fileURLWithPath: "\(dir)/toolbar-\(stage).png"))
+        }
         window.orderOut(nil)
         for (i, (ms, rep)) in frames.enumerated() {
             FileHandle.standardError.write(Data(String(format: "frame %02d at %.0f ms\n", i, ms).utf8))

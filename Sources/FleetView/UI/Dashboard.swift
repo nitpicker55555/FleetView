@@ -773,7 +773,10 @@ struct TopBar: View {
                 }
             }
             .padding(.horizontal, compact ? 12 : 18)
-            .frame(minWidth: max(0, width - 2), alignment: .leading)
+            // Dragging a divider can leave a fractional point width. With a fractional
+            // minimum the horizontal scroll view can lay out the spacer at its smallest
+            // size, pulling search and all trailing buttons up against the peer button.
+            .frame(minWidth: max(0, width.rounded() - 2), alignment: .leading)
         }
         .frame(height: compact ? 96 : 64)
         .background(Theme.surface)
