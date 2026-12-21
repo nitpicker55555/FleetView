@@ -1544,23 +1544,37 @@ struct ProjectSection: View {
         state.terminals(inProject: project.id).compactMap(\.lastActivity).max()
     }
 
+    // Keep just one set of project controls and ticking labels alive across resizes.
+    private enum HeaderWidth { case narrow, singleColumn, wide }
+    @State private var headerWidth: HeaderWidth = .wide
+
     private var header: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                projectInfo
-                Spacer(minLength: 10)
-                projectActions
-            }
-            .frame(height: 40)
-            VStack(alignment: .leading, spacing: 4) {
-                projectInfo
-                projectActions
-            }
+        let layout = headerWidth == .wide
+            ? AnyLayout(HStackLayout(spacing: 12))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+        return layout {
+            projectInfo
+            if headerWidth == .wide { Spacer(minLength: 10) }
+            projectActions
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 40, alignment: .leading)
+        .onGeometryChange(for: HeaderWidth.self) { g in
+            if g.size.width < 380 { return .narrow }
+            return BoardGrid.columnCount(in: g.size.width) == 1 ? .singleColumn : .wide
+        } action: { headerWidth = $0 }
     }
 
     private var projectInfo: some View {
+        let layout = headerWidth == .narrow
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            projectName
+            projectFigures
+        }
+    }
+
+    private var projectName: some View {
         HStack(spacing: 12) {
             HStack(spacing: 4) {
                 Image(systemName: "line.3.horizontal")
@@ -1603,6 +1617,11 @@ struct ProjectSection: View {
                 if needsYou > 0 { glyphCount(.needsYou, needsYou) }
                 if working > 0 { glyphCount(.working, working) }
             }
+        }
+    }
+
+    private var projectFigures: some View {
+        HStack(spacing: 12) {
             // Figures pinned to one line at their intrinsic width: squeezed, they took a second line,
             // the header grew, and every card below moved — once every five seconds.
             HStack(spacing: 14) {
