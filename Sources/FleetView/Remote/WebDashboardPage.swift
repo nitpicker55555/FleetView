@@ -218,15 +218,29 @@ enum WebDashboardPage {
   .tsig{flex:none;width:40px;flex-direction:column;gap:2px;padding:0}
   main{padding:8px 16px 120px;max-width:1240px;margin:0 auto;display:flex;flex-direction:column;gap:24px;
     padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right))}
-  /* ---- the board, in the Mac's order: 进行中 → projects used in the last two hours → the rest ---- */
+  /* ---- the board, in the Mac's order: 进行中 → 最近使用 → active projects → the rest ---- */
   .zh{display:flex;align-items:center;gap:8px;margin:0 0 12px}
   .zh .n{color:var(--sub)}
   /* One grid for every card on the board, so a card is the same size wherever it appears. */
   .grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(280px,1fr))}
-  /* 进行中 lifts a card out of its project, so the card has to say where it came from. */
+  /* Both strips lift cards out of their projects, so each card carries its project name. */
   .from{display:flex;align-items:center;gap:6px;min-width:0;margin:0 0 6px 2px;color:var(--sub)}
   .from span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .rc{min-width:0}
+  .recent{container-type:inline-size;margin:0 -12px;padding:12px;background:var(--panel);border-radius:16px}
+  .recent .zh > svg{color:var(--sub)}
+  #recentNav:not([hidden]){display:flex;margin:-8px -8px -8px auto}
+  #recentNav button:disabled{opacity:.35;cursor:default;background:none}
+  /* Match the 280px minimum and 12px gaps of .grid, including when a safe-area inset
+     makes the board narrower than the viewport. Each stop shows complete cards. */
+  #recentRow{display:grid;grid-auto-flow:column;gap:12px;grid-auto-columns:100%;overflow-x:auto;
+    scroll-snap-type:x mandatory;overscroll-behavior-x:contain;scrollbar-width:none}
+  #recentRow::-webkit-scrollbar{display:none}
+  #recentRow .rc{scroll-snap-align:start}
+  #recentRow .card,#recentRow .card *{touch-action:manipulation}
+  @container (min-width:572px){ #recentRow{grid-auto-columns:calc((100% - 12px)/2)} }
+  @container (min-width:864px){ #recentRow{grid-auto-columns:calc((100% - 24px)/3)} }
+  @container (min-width:1156px){ #recentRow{grid-auto-columns:calc((100% - 36px)/4)} }
   /* Copies of 进行中 cards on their way out (see flipBoard), placed in document coordinates. Under the
      board, not over it: the cards closing the gap slide across them instead of being covered. */
   #ghosts{position:absolute;left:0;top:0;width:0;height:0;z-index:-1;pointer-events:none}
@@ -1556,7 +1570,8 @@ const I18N={
     'count.projects':'{n} 个项目','count.terminals':'{n} 个终端','badge.needs':'{n} 个等你处理','badge.running':'{n} 个运行中',
     'scheme.btnAuto':'外观：跟随 Mac','scheme.btnDark':'外观：深色（点按切换）','scheme.btnLight':'外观：浅色（点按切换）',
     'scheme.toastAuto':'外观跟随 Mac','scheme.toastDark':'外观：深色','scheme.toastLight':'外观：浅色',
-    'zone.now':'进行中','zone.dormant':'两小时内没动过',
+    'zone.now':'进行中','zone.recent':'最近使用','zone.dormant':'两小时内没动过',
+    'recent.prev':'上一个终端','recent.next':'下一个终端',
     'board.banner':'网页终端不可用 — 运行 {cmd} 后重新启动 FleetView。状态仍会照常显示。',
     'empty.noMarked':'没有加了书签的终端','empty.noMarkedSub':'看板现在只显示加了书签的终端。','mark.showAll':'显示全部终端',
     'empty.noProjects':'还没有项目','empty.noProjectsSub':'在 Mac 上添加一个。',
@@ -1708,7 +1723,8 @@ const I18N={
     'badge.needs':{one:'{n} needs you',other:'{n} need you'},'badge.running':'{n} running',
     'scheme.btnAuto':'Appearance: follow the Mac','scheme.btnDark':'Appearance: dark (tap to switch)','scheme.btnLight':'Appearance: light (tap to switch)',
     'scheme.toastAuto':'Appearance follows the Mac','scheme.toastDark':'Appearance: dark','scheme.toastLight':'Appearance: light',
-    'zone.now':'In progress','zone.dormant':'Quiet for 2 hours',
+    'zone.now':'In progress','zone.recent':'Recent','zone.dormant':'Quiet for 2 hours',
+    'recent.prev':'Previous terminal','recent.next':'Next terminal',
     'board.banner':'Web terminals are unavailable — run {cmd}, then restart FleetView. Status still shows as usual.',
     'empty.noMarked':'No marked terminals','empty.noMarkedSub':'The board is showing only marked terminals.','mark.showAll':'Show all terminals',
     'empty.noProjects':'No projects yet','empty.noProjectsSub':'Add one on the Mac.',
@@ -1926,6 +1942,7 @@ const IC={
   'chevron-left':'<path d="m15 18-6-6 6-6"/>',
   'chevron-down':'<path d="m6 9 6 6 6-6"/>',
   'chevron-up':'<path d="m18 15-6-6-6 6"/>',
+  history:'<path d="M3 12a9 9 0 1 0 2.64-6.36L3 8.28M3 3v5.28h5.28M12 7v5l3 2"/>',
   'square-terminal':'<path d="m7 11 2-2-2-2M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2"/>',
   sigma:'<path d="M18 7V5a1 1 0 0 0-1-1H6.5a.5.5 0 0 0-.4.8l4.5 6a2 2 0 0 1 0 2.4l-4.5 6a.5.5 0 0 0 .4.8H17a1 1 0 0 0 1-1v-2"/>',
   'square-stack':'<path d="M4 10c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h4c1.1 0 2 .9 2 2"/><path d="M10 16c-1.1 0-2-.9-2-2v-4c0-1.1.9-2 2-2h4c1.1 0 2 .9 2 2"/><rect width="8" height="8" x="14" y="14" rx="2"/>',
@@ -2214,11 +2231,10 @@ function lockBoard(){
    else. So the card you came in from has the last word. It is not "restore a scroll position", it is
    "keep looking at that terminal"; the offset is just the cheapest way to hold still when nothing
    moved, and scrolling is only forced when the card would otherwise be off screen.
-   A card in 进行中 is drawn twice, there and in its project, and "the card you came in from" is the
-   copy you tapped. It used to be the project's copy whichever you tapped, so leaving a card opened
-   from 进行中 scrolled the board away to its project. When that copy has gone while you were away —
-   the run ended and 进行中 let it go — the offset is all there is, and the board stays put. */
-let boardFrom=null;                        // {id, now}: the card tapped, and whether in 进行中
+   A terminal can appear in its project and in either strip. Return to the copy that was tapped,
+   or keep the offset if that copy disappeared while the conversation was open. */
+function boardCardKey(el){ return (el.closest('.rc')?.dataset.strip||'project')+':'+el.dataset.id; }
+let boardFrom=null;
 function unlockBoard(){
   document.body.classList.remove('locked');
   document.body.style.top='';
@@ -2226,16 +2242,17 @@ function unlockBoard(){
   showBoardHead();                         // coming back is not reading on; the menu should be there
   const from=boardFrom; boardFrom=null;
   if(!from) return;
-  const card=[...document.querySelectorAll('.card[data-id="'+from.id+'"]')]
-    .find(c=>!c.closest('section.proj')===from.now);
+  const card=[...document.querySelectorAll('#root .card[data-id="'+from.id+'"]')]
+    .find(c=>boardCardKey(c)===from.key);
   if(!card) return;
   const r=card.getBoundingClientRect();
-  if(r.top<8||r.bottom>window.innerHeight-8) card.scrollIntoView({block:'center'});
+  if(r.top<8||r.bottom>window.innerHeight-8) card.scrollIntoView({block:'center',inline:'nearest'});
+  else if(r.left<0||r.right>window.innerWidth) card.scrollIntoView({block:'nearest',inline:'nearest'});
 }
 /* `from`: the card element tapped to get here, when it was one (see unlockBoard). */
 /* `arch`: a row of a project's removed cards — its conversation, read only (see openArch). */
 function openTerm(id,name,from,arch){
-  if(from&&!document.body.classList.contains('locked')) boardFrom={id,now:!from.closest('section.proj')};
+  if(from&&!document.body.classList.contains('locked')) boardFrom={id,key:boardCardKey(from)};
   if(curId&&curId!==id) saveDraft();                       // leaving one card for another
   dropChatWait();
   endPick(); closeShare();
@@ -5163,7 +5180,7 @@ function boardDrop(x,y){
   }
   const cd=el.closest('.card');
   if(cd&&cd.dataset.id!==drag.id){
-    // A card in 进行中 stands outside its project's section; a foreign one names its project.
+    // A card in either strip stands outside its project's section; a foreign one names its project.
     if(cd.dataset.pid!==src.projectId) return {k:'project',id:cd.dataset.pid,el:sectionEl(cd.dataset.pid)||cd};
     if(cd.dataset.cid) return cd.dataset.cid===src.clusterId?null:{k:'cluster',id:cd.dataset.cid,el:clusterEl(cd.dataset.cid)||cd};
     return {k:'card',id:cd.dataset.id,el:cd};
@@ -5560,7 +5577,7 @@ function playChanges(changed,had){
   for(const c of changed){
     const ring=v(LOOK_RING[c.to]||'--outline'), from=fill(c.from), to=fill(c.to);
     for(const el of document.querySelectorAll('#root .card[data-id="'+c.id+'"]')){
-      if(had.has((el.closest('.rc')?'n:':'p:')+c.id))
+      if(had.has(boardCardKey(el)))
         el.animate([{backgroundColor:from},{backgroundColor:to}],{duration:450,easing:'ease'});
       const h=document.createElement('i');
       h.className='halo'; el.appendChild(h);
@@ -5577,11 +5594,44 @@ function playChanges(changed,had){
 }
 /* The board, top to bottom, in the Mac's order of priority:
    1. 进行中 — what needs you, then what is running, newest run first, lifted out of their projects;
-   2. every project touched in the last two hours — or with something live in it, or with nothing in
+   2. 最近使用 — the last six used terminals outside 进行中, in a single horizontal row;
+   3. every project touched in the last two hours — or with something live in it, or with nothing in
       it yet — each under a full-width rule;
-   3. 两小时内没动过 — the rest, each folded to its header, opened in place with its chevron.
-   Ended terminals stay in their project as outlined cards. The Mac's 最近使用 tray has no
-   counterpart here: the board has never had one, and it is not invented for the sake of matching. */
+   4. 两小时内没动过 — the rest, each folded to its header, opened in place with its chevron. */
+function stripCard(t,projects,strip){
+  const project=byId(projects,t.projectId);
+  const flip=strip==='now'?` data-flip="n:${t.id}"`:'';
+  return `<div class="rc" data-strip="${strip}"${flip}><div class="from ls">${ic('folder','s12')}<span>${esc(project?project.name:'—')}</span></div>${card(t)}</div>`;
+}
+function recentStrip(visible,projects){
+  // /state gives seconds since real activity. A smaller idle value is more recent. A tie
+  // stays in the same order even when the Mac sends a different project order.
+  const recent=visible.filter(t=>t.idle>=0&&t.status!=='working'&&t.status!=='needsYou')
+    .sort((a,b)=>a.idle-b.idle||a.id.localeCompare(b.id)).slice(0,6);
+  if(!recent.length) return '';
+  return `<section class="recent" data-flip="recent">
+    <div class="zh">${ic('history','s16')}<span class="ts" id="recentTitle">${tr('zone.recent')}</span><span class="ts n">${recent.length}</span>
+      <div id="recentNav" hidden>
+        <button class="icb" aria-label="${tr('recent.prev')}" onclick="scrollRecent(-1)">${ic('chevron-left','s16')}</button>
+        <button class="icb" aria-label="${tr('recent.next')}" onclick="scrollRecent(1)">${ic('chevron-right','s16')}</button>
+      </div>
+    </div>
+    <div id="recentRow" role="region" aria-labelledby="recentTitle" onscroll="syncRecentNav()">${recent.map(t=>stripCard(t,projects,'recent')).join('')}</div>
+  </section>`;
+}
+function scrollRecent(direction){
+  const row=document.getElementById('recentRow');
+  const step=row.children[1].offsetLeft-row.children[0].offsetLeft;
+  row.scrollBy({left:direction*step,behavior:REDUCE.matches?'auto':'smooth'});
+}
+function syncRecentNav(){
+  const row=document.getElementById('recentRow'); if(!row) return;
+  const nav=document.getElementById('recentNav'), end=row.scrollWidth-row.clientWidth;
+  nav.hidden=row.childElementCount<2||end<=1;
+  nav.firstElementChild.disabled=row.scrollLeft<=1;
+  nav.lastElementChild.disabled=row.scrollLeft>=end-1;
+}
+window.addEventListener('resize',syncRecentNav);
 const DORMANT_AFTER=2*3600;
 /* Dormant projects opened from their row. Not stored: it is a look, not a setting, and the next
    visit should fold them again — the Mac's `wokenProjects`. */
@@ -5693,8 +5743,7 @@ function render(s,poll){
      because that is how work is organised; this answers the other question, which otherwise means
      scanning every section for a shape. Same cards — a second place to see a terminal, not a second
      kind — each tagged with the project it came from, since this zone cannot say it by grouping.
-     Absent rather than empty when nothing qualifies. A run that ends simply leaves: its card says
-     "just finished" in its project, and a group for it here would be a second place to look.
+     Absent rather than empty when nothing qualifies.
      Newest run first, since what has just started is what you are most likely after. Sorted on the
      local anchor rather than the seconds as sent: two runs begun in the same second tie on one poll
      and not the next, and the pair would swap back and forth. */
@@ -5707,12 +5756,10 @@ function render(s,poll){
   const live=[...vis.filter(t=>t.status==='needsYou'),
               ...vis.filter(t=>t.status==='working').sort((a,b)=>(runStart[b.id]||0)-(runStart[a.id]||0))];
   if(live.length){
-    const pname=id=>{const p=s.projects.find(x=>x.id===id);return p?p.name:'—';};
     html+=`<section class="now"><div class="zh" data-flip="zh"><span class="ts">${tr('zone.now')}</span><span class="ts n">${live.length}</span></div>`
-        + `<div class="grid">${live.map(t=>
-            `<div class="rc" data-flip="n:${t.id}"><div class="from ls">${ic('folder','s12')}<span>${esc(pname(t.projectId))}</span></div>${card(t)}</div>`
-          ).join('')}</div></section>`;
+        + `<div class="grid">${live.map(t=>stripCard(t,s.projects,'now')).join('')}</div></section>`;
   }
+  html+=recentStrip(vis,s.projects);
   const dorm=[];
   for(const p of s.projects){
     if(s.pm&&p.id===s.pm.projectId) continue;
@@ -5750,9 +5797,14 @@ function render(s,poll){
   if(rebuilt){
     if(motion){
       before=boardRects(root);
-      had=new Set([...root.querySelectorAll('.card[data-id]')].map(el=>(el.closest('.rc')?'n:':'p:')+el.dataset.id));
+      had=new Set([...root.querySelectorAll('.card[data-id]')].map(boardCardKey));
     }
+    // A token count changing elsewhere must not send a sideways scroll back to the first card.
+    const recentLeft=document.getElementById('recentRow')?.scrollLeft||0;
     lastBoard=out; root.innerHTML=out;
+    const row=document.getElementById('recentRow');
+    if(row&&recentLeft) row.scrollLeft=recentLeft;
+    syncRecentNav();
   }
   paintRuns();             // after any rebuild, so fresh clocks are filled in the same frame
   paintFresh(rebuilt);     // and the first-ten-seconds look, before anything measures the new cards

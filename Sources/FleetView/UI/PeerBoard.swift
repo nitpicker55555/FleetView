@@ -12,8 +12,52 @@ struct PeerWebBoard: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    final class Coordinator {
-        var loaded: String?
+    final class Coordinator: NSObject, WKNavigationDelegate, WKURLSchemeHandler {
+        static let scheme = "fleetview-ttyd"
+        var loaded: URL?
+        private var terminalPage: Data?
+
+        /// Each terminal has its own port, so even the same ttyd page is a fresh download on every
+        /// switch. Over a Tailscale relay just fetching that page took /ping from 0.5 s to 4 s.
+        /// Change only the iframe's scheme: ttyd builds its ws:// URL from location.host, so the
+        /// socket, keyboard and resize events still go straight to the selected terminal.
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+            guard action.sourceFrame.isMainFrame, action.targetFrame?.isMainFrame == false,
+                  let board = loaded, let host = board.host,
+                  action.sourceFrame.securityOrigin.host == host, action.sourceFrame.securityOrigin.port == board.port,
+                  let url = action.request.url, let port = url.port, port != board.port,
+                  url.absoluteString == "http://\(host):\(port)/",
+                  let page = await Tooling.ttydClient.value else { return .allow }
+            terminalPage = page
+            // This also works with peers already in service. Recheck the frame after the await:
+            // the user may already have closed it or moved to another port.
+            let redirected = try? await webView.callAsyncJavaScript("""
+                const frame = document.getElementById('termframe');
+                if (!frame || frame.src !== remote) return false;
+                frame.src = local;
+                return true;
+                """, arguments: ["remote": url.absoluteString, "local": "\(Self.scheme)://\(host):\(port)/"],
+                contentWorld: .defaultClient)
+            return redirected as? Bool == true ? .cancel : .allow
+        }
+
+        func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
+            guard let url = task.request.url, url.host == loaded?.host, let terminalPage,
+                  url.path == "/" || url.path == "/token" else {
+                task.didFailWithError(URLError(.unsupportedURL))
+                return
+            }
+            // FleetView starts ttyd without credentials. The board already probed the actual
+            // peer's /token before navigating the frame. Only the local client needs this reply.
+            let token = url.path == "/token"
+            let data = token ? Data(#"{"token":""}"#.utf8) : terminalPage
+            task.didReceive(URLResponse(url: url, mimeType: token ? "application/json" : "text/html",
+                                        expectedContentLength: data.count, textEncodingName: "utf-8"))
+            task.didReceive(data)
+            task.didFinish()
+        }
+
+        func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
     }
 
     func makeNSView(context: Context) -> WKWebView {
@@ -21,7 +65,9 @@ struct PeerWebBoard: NSViewRepresentable {
         // Each peer gets the shared store, so a session cookie set by one machine's dashboard
         // survives switching away and back.
         config.websiteDataStore = .default()
+        config.setURLSchemeHandler(context.coordinator, forURLScheme: Coordinator.scheme)
         let view = WKWebView(frame: .zero, configuration: config)
+        view.navigationDelegate = context.coordinator
         view.setValue(false, forKey: "drawsBackground")   // let Theme.bg show through while loading
         load(view, context.coordinator)
         return view
@@ -35,9 +81,8 @@ struct PeerWebBoard: NSViewRepresentable {
     /// pushes its own URL) `view.url` no longer equals what we asked for, and comparing the two
     /// would reload the dashboard out from under whatever you had opened.
     private func load(_ view: WKWebView, _ coordinator: Coordinator) {
-        let target = peer.url + "/"
-        guard coordinator.loaded != target, let url = URL(string: target) else { return }
-        coordinator.loaded = target
+        guard let url = URL(string: peer.url + "/"), coordinator.loaded != url else { return }
+        coordinator.loaded = url
         view.load(URLRequest(url: url))
     }
 }

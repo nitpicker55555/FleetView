@@ -31,6 +31,50 @@ enum Tooling {
         return (proc.terminationStatus == 0 && FileManager.default.isExecutableFile(atPath: path)) ? path : nil
     }
 
+    /// The self-contained xterm.js client bundled with this Mac's ttyd. Read it once, on the
+    /// first peer terminal open. A private Unix socket lets ttyd serve its own HTML without
+    /// opening a TCP port or attaching to a session. Any failure leaves the peer's URL in use.
+    static let ttydClient = Task.detached(priority: .userInitiated) { () -> Data? in
+        guard let ttyd = find("ttyd") else { return nil }
+        let files = FileManager.default
+        let dir = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let socket = dir.appendingPathComponent("t.sock").path
+        do {
+            try files.createDirectory(at: dir, withIntermediateDirectories: false,
+                                      attributes: [.posixPermissions: 0o700])
+            defer { try? files.removeItem(at: dir) }
+
+            let server = Process()
+            server.executableURL = URL(fileURLWithPath: ttyd)
+            server.arguments = ["-i", socket, "/usr/bin/true"]
+            server.standardOutput = FileHandle.nullDevice
+            server.standardError = FileHandle.nullDevice
+            let waitForExit = try server.runForExit()
+            defer {
+                if server.isRunning { server.terminate() }
+                waitForExit()
+            }
+            let deadline = Date().addingTimeInterval(2)
+            while !files.fileExists(atPath: socket) {
+                guard server.isRunning, Date() < deadline else { return nil }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+
+            let curl = Process(), pipe = Pipe()
+            curl.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+            curl.arguments = ["-q", "-fs", "--max-time", "2", "--noproxy", "*",
+                              "--unix-socket", socket, "http://localhost/"]
+            curl.standardOutput = pipe
+            let done = try curl.runForExit()
+            let page = pipe.fileHandleForReading.readDataToEndOfFile()
+            done()
+            guard curl.terminationStatus == 0, !page.isEmpty else { return nil }
+            return page
+        } catch {
+            return nil
+        }
+    }
+
     /// The Mac's primary LAN IPv4 (prefers en0/en1 — Wi-Fi/Ethernet — over VPN/utun interfaces).
     static func lanIP() -> String? {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
