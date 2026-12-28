@@ -3,7 +3,12 @@ import PackageDescription
 
 let package = Package(
     name: "FleetView",
-    platforms: [.macOS(.v14)],
+    // iOS only for FleetViewClient, which the iPhone app (iOS/project.yml) builds from this
+    // package; every other target is macOS-only in practice and is never built for iOS.
+    platforms: [.macOS(.v14), .iOS("18.0")],   // a string: tools 5.9 has no `.v18`
+    products: [
+        .library(name: "FleetViewClient", targets: ["FleetViewClient"]),
+    ],
     dependencies: [
         .package(url: "https://github.com/migueldeicaza/SwiftTerm", from: "1.2.0")
     ],
@@ -22,11 +27,27 @@ let package = Package(
             name: "FleetViewFiles",
             path: "Sources/FleetViewFiles"
         ),
+        // The wire format between a FleetView and its clients — `/state` and the rest — shared by
+        // the server that encodes it and the iPhone app that decodes it, so the two cannot drift.
+        // Foundation only: it has to build for iOS.
+        .target(
+            name: "FleetViewClient",
+            path: "Sources/FleetViewClient"
+        ),
+        // Paired devices and their tokens (`~/.fleetview/devices.json`), and the pairing code on
+        // offer. Server side only; Foundation + CryptoKit, so the test executable covers it.
+        .target(
+            name: "FleetViewAuth",
+            dependencies: ["FleetViewClient"],
+            path: "Sources/FleetViewAuth"
+        ),
         .executableTarget(
             name: "FleetView",
             dependencies: [
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
                 "FleetViewAudit",
+                "FleetViewAuth",
+                "FleetViewClient",
                 "FleetViewFiles",
             ],
             path: "Sources/FleetView"
@@ -39,7 +60,7 @@ let package = Package(
         // which keeps the tests runnable here and one edit away from real XCTest later.
         .executableTarget(
             name: "FleetViewAuditTests",
-            dependencies: ["FleetViewAudit", "FleetViewFiles"],
+            dependencies: ["FleetViewAudit", "FleetViewAuth", "FleetViewClient", "FleetViewFiles"],
             path: "Tests/FleetViewAuditTests"
         ),
     ]

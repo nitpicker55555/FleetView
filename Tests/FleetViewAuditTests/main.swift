@@ -273,6 +273,56 @@ let suites: [(String, [Test])] = [
         ("Claude tools", EditedPathsTests.testClaudeTools),
         ("Codex patch headers", EditedPathsTests.testCodexPatchHeaders),
     ]),
+
+    suite("Wire — /state and /ping as server and app see them", WireTests.self, [
+        ("a full /state round-trips without losing a key", WireTests.testFullStateRoundTripsWithoutLosingAKey),
+        ("an older server's /state decodes", WireTests.testStateFromAnOlderServerDecodes),
+        ("/ping names the machine; an older one decodes", WireTests.testPingNamesTheMachineAndAnOlderPingStillDecodes),
+        ("a real /state round-trips (FV_WIRE_STATE)", WireTests.testARealStateRoundTripsWhenGiven),
+    ]),
+
+    suite("Pairing — codes, tokens and devices.json", PairingTests.self, [
+        ("a code is 8 letters from the unambiguous alphabet", PairingTests.testCodeShapeAndAlphabet),
+        ("a code is accepted typed loosely, and only once", PairingTests.testTheCodeIsAcceptedTypedLooselyAndOnlyOnce),
+        ("an expired code is refused", PairingTests.testAnExpiredCodeIsRefused),
+        ("wrong guesses burn the code", PairingTests.testWrongGuessesBurnTheCode),
+        ("a new offer replaces the old", PairingTests.testANewOfferReplacesTheOld),
+        ("the token authenticates; only its hash is stored", PairingTests.testTheTokenAuthenticatesAndOnlyItsHashIsStored),
+        ("a revoked token is refused and stays listed", PairingTests.testARevokedTokenIsRefusedAndStaysListed),
+        ("devices survive a relaunch", PairingTests.testDevicesSurviveARelaunch),
+        ("lastSeen is coarse", PairingTests.testLastSeenIsCoarse),
+        ("Authorization: Bearer parsing", PairingTests.testBearerHeaderParsing),
+        ("an unreadable devices.json is never written over", PairingTests.testAnUnreadableFileIsNeverWrittenOver),
+        ("one bad row costs only that row, and blocks saving", PairingTests.testOneBadRowCostsOnlyThatRowAndBlocksSaving),
+        ("the QR link round-trips", PairingTests.testPairingLinkRoundTrips),
+        ("the QR link refuses what it cannot use", PairingTests.testPairingLinkRefusesWhatItCannotUse),
+    ]),
+
+    suite("Connection — routes, the race, backoff, MacConnection", ConnectionTests.self, [
+        ("candidates are LAN first, without repeats", ConnectionTests.testCandidatesAreLANFirstWithoutRepeats),
+        ("IPv6 routes are bracketed", ConnectionTests.testIPv6RoutesAreBracketed),
+        ("refresh follows the Mac but never forgets an address", ConnectionTests.testRefreshFollowsTheMacButNeverForgetsAnAddress),
+        ("the LAN wins at home even when the tailnet answers first", ConnectionTests.testTheLANWinsAtHomeEvenWhenTheTailnetAnswersFirst),
+        ("away from home the tailnet wins after grace", ConnectionTests.testAwayFromHomeTheTailnetWinsAfterGraceNotAfterEveryTimeout),
+        ("another Mac at the old address is not taken", ConnectionTests.testAnotherMacAtTheOldAddressIsNotTaken),
+        ("all failing fast loses fast", ConnectionTests.testAllFailingFastLosesFast),
+        ("nothing answering ends at the deadline", ConnectionTests.testNothingAnsweringEndsAtTheDeadline),
+        ("a verified route beats an unverified better one", ConnectionTests.testAVerifiedRouteBeatsAnUnverifiedBetterOne),
+        ("an older server is still reachable", ConnectionTests.testAnOlderServerIsStillReachable),
+        ("backoff doubles to its cap; jitter only shortens", ConnectionTests.testBackoffDoublesToItsCapAndJitterOnlyShortens),
+        ("offline after two rounds; recovery is automatic", ConnectionTests.testOfflineIsSaidAfterTwoRoundsAndRecoveryIsAutomatic),
+        ("reconnect cuts a backoff wait short", ConnectionTests.testReconnectCutsABackoffWaitShort),
+        ("stop says stopped", ConnectionTests.testStopSaysStopped),
+    ]),
+
+    suite("APIClient — what goes over the wire", APIClientTests.self, [
+        ("every request carries the token", APIClientTests.testEveryRequestCarriesTheToken),
+        ("a long poll sends its tag; 304 is not modified", APIClientTests.testALongPollSendsItsTagAndA304IsNotModified),
+        ("fresh state decodes with its tag", APIClientTests.testFreshStateDecodesWithItsTag),
+        ("401 means pair again", APIClientTests.testA401MeansPairAgain),
+        ("a pairing refusal says why and how many tries are left", APIClientTests.testAPairingRefusalSaysWhyAndHowManyTriesAreLeft),
+    ]),
+
 ]
 
 exit(TestRunner.run(suites))

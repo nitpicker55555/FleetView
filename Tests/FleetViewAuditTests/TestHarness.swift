@@ -137,6 +137,20 @@ func XCTAssertThrowsError<V>(_ expression: @autoclosure () throws -> V,
     }
 }
 
+/// XCTest's form with an error handler, to look at what was thrown.
+func XCTAssertThrowsError<V>(_ expression: @autoclosure () throws -> V,
+                             _ message: @autoclosure () -> String = "",
+                             file: StaticString = #filePath, line: UInt = #line,
+                             _ errorHandler: (Error) -> Void) {
+    TestReporter.record()
+    do {
+        _ = try expression()
+        TestReporter.fail(message().isEmpty ? "expected an error to be thrown" : message(), file, line)
+    } catch {
+        errorHandler(error)
+    }
+}
+
 func XCTAssertNoThrow<V>(_ expression: @autoclosure () throws -> V,
                          _ message: @autoclosure () -> String = "",
                          file: StaticString = #filePath, line: UInt = #line) {
