@@ -1,6 +1,7 @@
 import FleetViewFiles
 import AppKit
 import FleetViewAudit
+import FleetViewClient
 import SwiftUI
 
 /// Single source of truth for the dashboard. Owns terminal window controllers (runtime,
@@ -3322,7 +3323,8 @@ final class AppState: ObservableObject {
             dark: Theme.isDark,
             seed: ThemeStore.hex(ThemeStore.shared.seed),
             machine: .current(port: web.port),
-            pm: pmInfo)
+            pm: pmInfo,
+            api: FleetAPI.version)
     }
 
     /// Start (or reuse) a web terminal for an open session and return its URL (nil if not attachable).

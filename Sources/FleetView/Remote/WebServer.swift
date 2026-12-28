@@ -1,121 +1,43 @@
 import CryptoKit
 import FleetViewAudit
+import FleetViewAuth
+import FleetViewClient
 import FleetViewFiles
 import Foundation
 import IOKit
 import Network
 import SystemConfiguration
 
-/// A live snapshot of the dashboard, serialized to the web page as JSON (`GET /state`).
-struct WebSnapshot: Codable {
-    struct Term: Codable {
-        let id: String
-        let name: String
-        let projectId: String
-        let clusterId: String?
-        let status: String        // raw TermStatus (drives the dot colour)
-        let statusLabel: String   // human label ("running", "needs you", …)
-        let agent: String         // "claude" / "codex" / ""
-        let prompt: String
-        let tokens: Int
-        let canOpen: Bool         // is a live session attachable over the web right now?
-        let done: Bool            // subtask marked done
-        var idle: Int             // seconds since last real interaction, -1 if never
-        var running: Int          // seconds the current run has been going, -1 if it isn't running
-        let lastRun: Int          // seconds the last finished run took, -1 if it has never run
-        var finished: Int         // seconds since a run last ended back at idle, -1 if it is not idle after one
-        let cwd: String
-        let transcript: String?   // agent conversation-history file (Claude/Codex), if a hook reported it
-        let window: String        // its desktop window: "open", "hidden" (agent running unseen), "none"
-        /// How many triggers it has, and how many of them are timed (see AgentTrigger) — the chip.
-        /// Left out when there are none, so a board without any is byte-for-byte what it was.
-        let trig: Int?
-        let trigTimed: Int?
-        /// Started by the PM (its `/new`), for the badge such a card wears. Left out otherwise.
-        let pmw: Bool?
-        /// The prompt an Escape cut off, taken back out of the agent's composer — the web offers it
-        /// to its own composer. Left out otherwise.
-        let cut: String?
+/// The wire types themselves (`WebSnapshot` and the rest of `/state`) live in `FleetViewClient`,
+/// shared with the iPhone app. What only this Mac can answer — who it is — stays here.
+extension WebSnapshot.Machine {
+    /// Asked on every /state, so the parts that cannot change while the app runs (or would need
+    /// a rename to) are read once; the addresses are read each time, as the networks come and go.
+    static func current(port: Int) -> WebSnapshot.Machine {
+        WebSnapshot.Machine(id: MachineIdentity.fixed.id, name: MachineIdentity.fixed.name,
+                            host: MachineIdentity.fixed.host,
+                            lan: Tooling.lanIP(), tailscale: Tooling.tailscaleIP(), port: port)
     }
-    /// The PM card, which the board leaves out and pins on its own. nil when there is none.
-    struct PMInfo: Codable {
-        let id: String
-        let projectId: String
-        let status: String
-    }
-    struct Proj: Codable {
-        let id: String; let name: String; let path: String
-        /// Removed cards that can come back (`/archive`), the project's history; nil when none, so a
-        /// project without any is byte-for-byte what it was, and an older peer's /state still decodes.
-        let history: Int?
-    }
-    struct Clust: Codable { let id: String; let name: String }
-    struct NoteJ: Codable { let id: String; let text: String }   // doubles as the web quick-command list
+}
 
-    let projects: [Proj]
-    var terminals: [Term]
-    let clusters: [Clust]
-    let notes: [NoteJ]
-    let working: Int
-    let needs: Int
-    let remoteOK: Bool            // tmux + ttyd present → terminals are interactive
-    let remoteHint: String        // install hint when they're not
-    let askGeo: Bool              // whether the page should ask the device for its position
-    let fleetTriggers: Int        // triggers FleetView itself runs (the header's ⚡ count)
-    let fleetTriggersRunning: Int
-    /// The appearance the desktop window is drawing right now. The dashboard follows the Mac rather
-    /// than the phone's own dark mode: it is a mirror of that window, and the two disagreeing reads
-    /// as a bug rather than a preference.
-    let dark: Bool
-    /// The seed the desktop's palette is generated from (`#rrggbb`). When it changes the page fetches
-    /// `/theme.css` and lays it over its own variables. Optional so an older peer's /state still
-    /// decodes.
-    let seed: String?
-    /// Which Mac this board is, so a client that paired over one address can find the same board
-    /// over another when that one stops answering. Optional so an older peer's /state still decodes.
-    let machine: Machine?
-    /// The PM (see PMCoordinator). Optional so an older peer's /state still decodes.
-    let pm: PMInfo?
+enum MachineIdentity {
+    /// Thread-safe (a static let), so `/ping` can name the machine off the main actor.
+    static let fixed: (id: String, name: String, host: String?) = {
+        let host = SCDynamicStoreCopyLocalHostName(nil) as String?
+        let name = (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? Host.current().localizedName ?? host ?? "Mac"
+        // The hardware UUID, hashed with the account: stable across reinstalls and renames,
+        // different for a second account's FleetView on the same Mac, and not the raw UUID.
+        let seed = "fleetview:\(platformUUID() ?? host ?? name):\(NSUserName())"
+        let id = SHA256.hash(data: Data(seed.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        return (id, name, host)
+    }()
 
-    /// A phone pairs by scanning the QR, which carries one address — usually the Tailscale one. The
-    /// evening the tailnet is down at home, the same Mac is a room away on the Wi-Fi, but nothing
-    /// told the phone what to look for there (Josie, 2026-11-08). So the board says who it is:
-    /// `id` is the same from every address it is reached on and across relaunches, and tells it
-    /// apart from any other FleetView on the network (another Mac, another account on this one);
-    /// `host` is the Bonjour name, so `<host>.local` finds it on the LAN with no tailnet and after
-    /// DHCP has moved `lan`; `lan` and `tailscale` are the addresses it has right now.
-    struct Machine: Codable {
-        let id: String
-        let name: String          // the Mac's Computer Name, for showing
-        let host: String?         // LocalHostName → `<host>.local`
-        let lan: String?
-        let tailscale: String?
-        let port: Int
-
-        /// Asked on every /state, so the parts that cannot change while the app runs (or would need
-        /// a rename to) are read once; the addresses are read each time, as the networks come and go.
-        static func current(port: Int) -> Machine {
-            Machine(id: fixed.id, name: fixed.name, host: fixed.host,
-                    lan: Tooling.lanIP(), tailscale: Tooling.tailscaleIP(), port: port)
-        }
-
-        private static let fixed: (id: String, name: String, host: String?) = {
-            let host = SCDynamicStoreCopyLocalHostName(nil) as String?
-            let name = (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? Host.current().localizedName ?? host ?? "Mac"
-            // The hardware UUID, hashed with the account: stable across reinstalls and renames,
-            // different for a second account's FleetView on the same Mac, and not the raw UUID.
-            let seed = "fleetview:\(platformUUID() ?? host ?? name):\(NSUserName())"
-            let id = SHA256.hash(data: Data(seed.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
-            return (id, name, host)
-        }()
-
-        private static func platformUUID() -> String? {
-            let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
-            guard service != 0 else { return nil }
-            defer { IOObjectRelease(service) }
-            return IORegistryEntryCreateCFProperty(service, kIOPlatformUUIDKey as CFString, kCFAllocatorDefault, 0)?
-                .takeRetainedValue() as? String
-        }
+    private static func platformUUID() -> String? {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+        return IORegistryEntryCreateCFProperty(service, kIOPlatformUUIDKey as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? String
     }
 }
 
@@ -128,6 +50,15 @@ final class WebServer {
     private let queue = DispatchQueue(label: "fun.puzhen.fleetview.web")
     private(set) var port: Int = 0
     weak var app: AppState?
+
+    /// The devices paired with this FleetView and the pairing code on offer (docs/design/
+    /// 2026-12-25-ios-client.md). Thread-safe; read here on the server's queue and by the desktop's
+    /// pairing dialog on the main thread.
+    let devices: DeviceRegistry = {
+        let registry = DeviceRegistry(file: FV.devicesFile)
+        if let error = registry.lastError { FV.log("devices: \(error)") }
+        return registry
+    }()
 
     /// Listen on `preferredPort`, or the next port that will have us, on all interfaces.
     ///
@@ -231,9 +162,19 @@ final class WebServer {
         let path = request?.path ?? "/"
         let params = request?.query ?? [:]
         let client = Self.clientAddress(conn)
-        let scope = WebAudit.shared.begin(request: request, ip: client.ip, port: client.port)
+        // A paired device names itself with its token. Phase 1 only attributes: a missing, unknown or
+        // revoked token is still served, exactly as every browser is today. `requireAuth` (phase 2)
+        // refuses here instead — except from loopback, where the hooks, project-manager and
+        // fleetview-send live — once browsers can pair too.
+        let device = DeviceRegistry.bearer(fromHeader: request?.headers["authorization"])
+            .flatMap { devices.authenticate(token: $0) }
+        let scope = WebAudit.shared.begin(request: request, ip: client.ip, port: client.port,
+                                          device: device.map { ($0.id, $0.name) })
 
         if path == "/ping" { handlePing(conn, client.ip, params, scope); return }  // never the main actor
+        if path == "/pair" || path.hasPrefix("/pair/") || path == "/devices" || path.hasPrefix("/devices/") {
+            handlePairing(conn, request, body, params, client.ip, scope); return           // no app state
+        }
         if path == "/ask" { handleAsk(conn, params, scope); return }   // long-running; off the main thread
         if path == "/pm" { handlePM(conn, params, scope); return }     // runs a script; off it too
         if path == "/type", params["wait"] == "1" { handleTypeAndWait(conn, params, scope); return }
@@ -314,10 +255,105 @@ final class WebServer {
     /// is most of what explains the number.
     private func handlePing(_ conn: NWConnection, _ ip: String, _ query: [String: String],
                             _ scope: WebAudit.Scope) {
-        let body = (try? JSONSerialization.data(withJSONObject: GeoResolver.shared.connection(ip: ip)))
-            ?? Data("{}".utf8)
+        // Named, so a client racing several routes to its Mac can tell it reached that Mac and not
+        // whoever has the address now — a LAN IP moves with DHCP (FleetAPI 1).
+        var reply = GeoResolver.shared.connection(ip: ip)
+        reply["id"] = MachineIdentity.fixed.id
+        reply["api"] = FleetAPI.version
+        let body = (try? JSONSerialization.data(withJSONObject: reply)) ?? Data("{}".utf8)
         WebAudit.shared.finish(scope, status: "200 OK", bytes: body.count, query: query)
         send(conn, status: "200 OK", type: "application/json", body: body, setCookie: scope.setCookie)
+    }
+
+    // MARK: - Pairing (the iPhone app)
+
+    /// `POST /pair` trades the code the Mac is showing for a device token. Open to any address —
+    /// that is the point, the phone is not trusted yet — and safe because the code is one-time,
+    /// short-lived and burnt after a few wrong tries (DeviceRegistry).
+    ///
+    /// `/pair/offer` (put a code on offer, or read the current one) and `/devices` (list, revoke)
+    /// are loopback only: with no authentication yet, anyone on the Wi-Fi could otherwise mint a
+    /// code for themselves or revoke the owner's phone. `project-manager pair` and the desktop's
+    /// pairing dialog are both on this Mac.
+    private func handlePairing(_ conn: NWConnection, _ head: HTTPRequestHead?, _ body: Data,
+                               _ query: [String: String], _ ip: String, _ scope: WebAudit.Scope) {
+        let method = head?.method.uppercased() ?? "GET"
+        let path = head?.path ?? ""
+        func answer(_ status: String, _ data: Data, facts: [String: AuditValue] = [:]) {
+            WebAudit.shared.finish(scope, status: status, bytes: data.count, query: query, facts: facts)
+            send(conn, status: status, type: "application/json", body: data, setCookie: scope.setCookie)
+        }
+        func json(_ status: String, _ object: [String: Any], facts: [String: AuditValue] = [:]) {
+            answer(status, (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]))
+                   ?? Data("{}".utf8), facts: facts)
+        }
+        func encoded<T: Encodable>(_ status: String, _ value: T, facts: [String: AuditValue] = [:]) {
+            answer(status, (try? Self.pairingEncoder.encode(value)) ?? Data("{}".utf8), facts: facts)
+        }
+
+        if path == "/pair" {
+            guard method == "POST" else { json("405 Method Not Allowed", ["error": "POST only"]); return }
+            guard let request = try? JSONDecoder().decode(PairRequest.self, from: body) else {
+                json("400 Bad Request", ["error": PairError.badRequest.rawValue]); return
+            }
+            switch devices.pair(code: request.code, name: request.name, model: request.model) {
+            case .paired(let token, let device):
+                FV.log("devices: paired \(device.name) (\(device.model)) as \(device.id) from \(ip)")
+                encoded("200 OK", PairReply(token: token, deviceId: device.id, machine: .current(port: port)),
+                        facts: ["device.id": .string(device.id), "device.name": .string(device.name)])
+            case .refused(let why, let remaining):
+                FV.log("devices: pairing refused (\(why.rawValue)) from \(ip)")
+                var reply: [String: Any] = ["error": why.rawValue]
+                if let remaining { reply["remaining"] = remaining }
+                json("403 Forbidden", reply)
+            }
+            return
+        }
+
+        guard IPScope.classify(ip) == .loopback else {
+            json("403 Forbidden", ["error": "only from this Mac"]); return
+        }
+        switch (method, path) {
+        case ("POST", "/pair/offer"):
+            json("200 OK", Self.offerJSON(devices.newOffer(), machine: .current(port: port)))
+        case ("GET", "/pair/offer"):
+            guard let offer = devices.currentOffer else { json("404 Not Found", ["error": "no code on offer"]); return }
+            json("200 OK", Self.offerJSON(offer, machine: .current(port: port)))
+        case ("POST", "/pair/cancel"):
+            devices.cancelOffer()
+            json("200 OK", ["ok": true])
+        case ("GET", "/devices"):
+            encoded("200 OK", devices.devices.map(\.info))
+        case ("POST", "/devices/revoke"):
+            guard let id = query["id"], !id.isEmpty else { json("400 Bad Request", ["error": "id"]); return }
+            let done = devices.revoke(id: id)
+            if done { FV.log("devices: revoked \(id)") }
+            json(done ? "200 OK" : "404 Not Found", done ? ["ok": true] : ["error": "no such device, or already revoked"],
+                 facts: ["device.id": .string(id)])
+        default:
+            json("404 Not Found", ["error": "not found"])
+        }
+    }
+
+    /// Dates as epoch seconds, like every other time this server sends.
+    private static let pairingEncoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.outputFormatting = [.sortedKeys]
+        e.dateEncodingStrategy = .secondsSince1970
+        return e
+    }()
+
+    /// What a pairing screen needs: the code to show, and the link the QR carries.
+    static func offerJSON(_ offer: DeviceRegistry.Offer, machine: WebSnapshot.Machine) -> [String: Any] {
+        ["code": offer.code,
+         "display": PairingCode.display(offer.code),
+         "expires": Int(offer.expires.timeIntervalSince1970),
+         "link": pairingLink(offer, machine: machine).url.absoluteString]
+    }
+
+    static func pairingLink(_ offer: DeviceRegistry.Offer, machine m: WebSnapshot.Machine) -> PairingLink {
+        PairingLink(machineId: m.id, name: m.name, host: m.host, lan: m.lan, tailscale: m.tailscale,
+                    port: m.port, code: offer.code)
     }
 
     /// GET /ask?id=&q= — a "BTW" side query: ask the agent using its context without touching the live

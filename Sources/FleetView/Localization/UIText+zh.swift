@@ -602,6 +602,18 @@ extension UIText {
         case .shareSettingsWorks(let a): return "能用：测试页已发到 \(a)，并已撤回"
         case .dockShare: return "分享"
         case .shareWindowTitle(let a): return "分享 · \(a)"
+        case .pairOpen: return "配对 iPhone App…"
+        case .pairTitle: return "配对 iPhone App"
+        case .pairBody: return "用 iPhone 上的 FleetView App 扫这个码，或者把配对码输进去。配对码只能用一次，五分钟内有效；之后手机自己保存一把钥匙，在 Wi-Fi 或 Tailscale 上自己找到这台 Mac。"
+        case .pairExpiresIn(let a): return "\(a) 后失效"
+        case .pairNoCode: return "这个配对码已经失效：用过了、过期了，或者被输错太多次。"
+        case .pairNewCode: return "新配对码"
+        case .pairDevices: return "已配对的设备"
+        case .pairNoDevices: return "还没有配对的设备。"
+        case .pairRevoke: return "撤销"
+        case .pairRevoked(let a): return "\(a)撤销"
+        case .pairSeen(let a): return "\(a)访问过"
+        case .pairNotYetRequired: return "现在还不强制配对：在那之前，能访问这台 Mac 的设备照旧都能打开网页看板。"
         }
     }
 }
