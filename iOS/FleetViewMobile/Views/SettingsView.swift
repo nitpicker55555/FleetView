@@ -44,6 +44,15 @@ struct SettingsView: View {
                 Text("Local notifications when a card needs you, finishes, or exits, and a summary when you come back. Push needs a paid developer account; until then these are local.")
             }
             Section {
+                Toggle("Running card on top", isOn: Binding(
+                    get: { fleet.pinRunningCard },
+                    set: { fleet.pinRunningCard = $0 }))
+            } header: {
+                Text("Board")
+            } footer: {
+                Text("Pins the most recently started running card above every other section of the board, so it is the first thing you see.")
+            }
+            Section {
                 LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")
                 LabeledContent("API", value: "\(FleetAPI.version)")
             } footer: {

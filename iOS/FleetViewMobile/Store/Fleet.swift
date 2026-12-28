@@ -25,8 +25,14 @@ final class Fleet {
     private var debounce: Task<Void, Never>?
     /// A notification tap (or a fleetview://card link) waiting to be shown by the board.
     private(set) var openCard: CardRef?
+    /// Board option: pin the most recently started running card above every other board section.
+    var pinRunningCard: Bool {
+        didSet { UserDefaults.standard.set(pinRunningCard, forKey: Self.pinRunningCardKey) }
+    }
+    private static let pinRunningCardKey = "fv_pin_running_card"
 
     init() {
+        pinRunningCard = UserDefaults.standard.bool(forKey: Self.pinRunningCardKey)
         for mac in macs.macs { makeBoard(mac) }
         path.pathUpdateHandler = { [weak self] p in
             Task { @MainActor in self?.pathChanged(p) }
