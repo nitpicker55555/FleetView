@@ -1,0 +1,157 @@
+import FleetViewClient
+import Foundation
+import Network
+import Observation
+import UIKit
+
+/// The app's root model: the paired Macs, a `BoardStore` for each, and the two things that
+/// make every one of them reconnect — the network changing and the app coming back.
+@MainActor @Observable
+final class Fleet {
+    let macs = MacList()
+    private(set) var boards: [String: BoardStore] = [:]
+    private let path = NWPathMonitor()
+    private var lastPath: NWPath?
+    private var active = false
+    private var debounce: Task<Void, Never>?
+
+    init() {
+        for mac in macs.macs { makeBoard(mac) }
+        path.pathUpdateHandler = { [weak self] p in
+            Task { @MainActor in self?.pathChanged(p) }
+        }
+        path.start(queue: DispatchQueue(label: "FleetView.path"))
+    }
+
+    var current: BoardStore? {
+        macs.selected.flatMap { boards[$0.id] }
+    }
+
+    // MARK: - Lifecycle
+
+    /// Foreground. Whatever iOS left of the connections is presumed dead: race every Mac again.
+    func becameActive() {
+        active = true
+        boards.values.forEach { $0.reconnect() }
+    }
+
+    func wentToBackground() {
+        active = false
+        boards.values.forEach { $0.stop() }
+    }
+
+    /// Wi-Fi to cellular, Tailscale up or down, a new network. Debounced: one change often arrives
+    /// as several updates within a fraction of a second.
+    private func pathChanged(_ p: NWPath) {
+        defer { lastPath = p }
+        guard active, let last = lastPath else { return }
+        guard p.status != last.status || p.availableInterfaces.map(\.name) != last.availableInterfaces.map(\.name)
+                || p.usesInterfaceType(.wifi) != last.usesInterfaceType(.wifi) else { return }
+        debounce?.cancel()
+        debounce = Task {
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, p.status == .satisfied else { return }
+            boards.values.forEach { $0.reconnect() }
+        }
+    }
+
+    // MARK: - Pairing
+
+    enum PairFailure: LocalizedError {
+        case unreachable
+        case refused(PairError, remaining: Int?)
+        case tooOld
+        case other(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .unreachable:
+                return "Couldn't reach the Mac. Is this iPhone on the same Wi-Fi, or is Tailscale on?"
+            case .refused(.wrongCode, let left):
+                return "That code isn't right." + (left.map { " \($0) tries left." } ?? "")
+            case .refused(.expired, _): return "The code has expired. Show a new one on the Mac."
+            case .refused(.exhausted, _): return "Too many wrong tries. Show a new code on the Mac."
+            case .refused(.noOffer, _): return "The Mac isn't showing a pairing code. Open it again on the Mac."
+            case .refused(.badRequest, _): return "The Mac didn't understand the request."
+            case .tooOld: return "FleetView on this Mac is too old to pair with. Update it first."
+            case .other(let s): return s
+            }
+        }
+    }
+
+    /// Pair from a scanned (or opened) `fleetview://pair` link: race the addresses it carries,
+    /// then trade the code for a token on the route that won.
+    func pair(_ link: PairingLink) async throws {
+        let machine = WebSnapshot.Machine(id: link.machineId, name: link.name, host: link.host, lan: link.lan,
+                                          tailscale: link.tailscale, port: link.port)
+        let candidates = PairedMac(machine: machine, deviceId: "", pairedAt: Date()).candidates()
+        let session = URLSession(configuration: .ephemeral)
+        let outcome = await RouteRace.run(candidates, machineId: link.machineId) { route in
+            try await APIClient(base: route.baseURL, token: nil, session: session).ping(timeout: 3)
+        }
+        guard case .won(let w) = outcome else { throw PairFailure.unreachable }
+        try await pair(at: w.route, code: link.code, session: session)
+    }
+
+    /// Pair by typing the address and the code (no camera, or the Mac mini over SSH).
+    func pair(host: String, port: Int, code: String) async throws {
+        let h = host.trimmingCharacters(in: .whitespaces)
+        let kind: Route.Kind = IPv4Prefix.isTailscale(h) ? .tailscale : .lan
+        try await pair(at: Route(kind: kind, host: h, port: port), code: code,
+                       session: URLSession(configuration: .ephemeral))
+    }
+
+    private func pair(at route: Route, code: String, session: URLSession) async throws {
+        let api = APIClient(base: route.baseURL, token: nil, session: session)
+        let reply: PairReply
+        do {
+            reply = try await api.pair(PairRequest(code: code, name: Self.deviceName, model: Self.model))
+        } catch APIClient.Failure.pairing(let why, let remaining) {
+            throw PairFailure.refused(why, remaining: remaining)
+        } catch APIClient.Failure.http(404, _) {
+            throw PairFailure.tooOld
+        } catch let e as URLError {
+            throw e.code == .timedOut || e.code == .cannotConnectToHost || e.code == .cannotFindHost
+                ? PairFailure.unreachable : PairFailure.other(e.localizedDescription)
+        }
+        let mac = PairedMac(machine: reply.machine, deviceId: reply.deviceId, pairedAt: Date(), lastRoute: route)
+        boards[mac.id]?.stop()
+        BoardCache.remove(mac.id)
+        macs.add(mac, token: reply.token)
+        makeBoard(mac)
+        if active { boards[mac.id]?.reconnect() }
+    }
+
+    func unpair(_ id: String) {
+        boards[id]?.stop()
+        boards[id] = nil
+        BoardCache.remove(id)
+        macs.remove(id)
+    }
+
+    private func makeBoard(_ mac: PairedMac) {
+        let board = BoardStore(mac: mac)
+        board.onMacChanged = { [weak self] m in self?.macs.update(m) }
+        boards[mac.id] = board
+    }
+
+    /// What the Mac's device list will call this phone. iOS 16+ gives apps a generic "iPhone"
+    /// here without a special entitlement, so the model is sent too.
+    static var deviceName: String { UIDevice.current.name }
+
+    static var model: String {
+        var info = utsname()
+        uname(&info)
+        return withUnsafeBytes(of: &info.machine) { raw in
+            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+        }
+    }
+}
+
+enum IPv4Prefix {
+    /// 100.64.0.0/10, Tailscale's range.
+    static func isTailscale(_ host: String) -> Bool {
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        return parts.count == 4 && parts[0] == 100 && (64...127).contains(parts[1])
+    }
+}
