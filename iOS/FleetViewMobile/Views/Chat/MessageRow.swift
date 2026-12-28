@@ -2,14 +2,24 @@ import FleetViewClient
 import SwiftUI
 
 /// One message of the transcript, drawn the way the web chat draws it (WebDashboardPage.swift's
-/// `msgHTML` is the reference): tool calls as compact rows by `cat` that expand on tap (the full
-/// body is fetched lazily), edits as a +N −M diff, thinking collapsed, compact markers as dividers,
-/// images inline from `/conversation/image`.
+/// `msgHTML` is the reference): text as Markdown, tool calls as compact rows by `cat` that expand
+/// on tap (the full body is fetched lazily), edits as a +N −M diff, thinking collapsed, compact
+/// markers as dividers, images inline from `/conversation/image`.
 struct MessageRow: View {
     let chat: ChatStore
     let msg: ConvMsg
     @State private var open = false
     @State private var fullImage: UIImage?
+    /// The message text rendered as Markdown, once when the row is created.
+    private let rendered: AttributedString
+
+    init(chat: ChatStore, msg: ConvMsg) {
+        self.chat = chat
+        self.msg = msg
+        _open = State(initialValue: false)
+        _fullImage = State(initialValue: nil)
+        rendered = Self.markdown(msg.text)
+    }
 
     /// The fully-expanded message (lazy rows resolve to this on tap).
     private var full: ConvMsg { chat.body(for: msg) }
@@ -51,7 +61,7 @@ struct MessageRow: View {
                 Rectangle().fill(.secondary.opacity(0.4)).frame(height: 1)
             }
             if open, !msg.text.isEmpty {
-                Text(msg.text).font(.footnote).foregroundStyle(.secondary)
+                Text(rendered).font(.footnote).foregroundStyle(.secondary)
                     .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -151,7 +161,7 @@ struct MessageRow: View {
             if msg.sub { Text("subagent").font(.caption2).foregroundStyle(.purple) }
             if msg.queued { Text("queued").font(.caption2).foregroundStyle(.secondary) }
             if !msg.text.isEmpty || msg.images?.isEmpty != false {
-                Text(msg.text).font(.body)
+                Text(rendered).font(.body)
                     .textSelection(.enabled)
                     .padding(10)
                     .background(user ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.08),
@@ -229,6 +239,22 @@ struct MessageRow: View {
     }
 
     // MARK: - Helpers
+
+    /// The message as it was written: Markdown rendered, the way the web chat's `md()` renders it —
+    /// agents answer in Markdown, and raw `**` and backticks are unreadable. Foundation's parser
+    /// collapses soft line breaks into spaces, so outside code fences every newline is made a hard
+    /// break (two trailing spaces) first; the web keeps the same lines as `<br>`.
+    static func markdown(_ raw: String) -> AttributedString {
+        let parts = raw.split(separator: "```", omittingEmptySubsequences: false)
+        var src = ""
+        for (i, p) in parts.enumerated() {
+            src += i % 2 == 0 ? String(p).replacingOccurrences(of: "\n", with: "  \n") : String(p)
+            if i < parts.count - 1 { src += "```" }
+        }
+        return (try? AttributedString(markdown: src,
+                                       options: .init(failurePolicy: .returnPartiallyParsedIfPossible)))
+            ?? AttributedString(raw)
+    }
 
     static func toolIcon(_ cat: String?) -> String {
         switch cat {
