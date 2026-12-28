@@ -2897,6 +2897,15 @@ final class AppState: ObservableObject {
             }
             removeProject(pid)                     // its closed cards go to the drawer, as on the board
             return ("200 OK", "application/json", Data(#"{"ok":true}"#.utf8))
+        case "/project/move":
+            // Drag-to-reorder from a remote board (the iPhone's): put `id` where `onto` sits now —
+            // the Mac's own drag does the same in place. The order is the board's and is saved.
+            guard let a = query["id"], let id = UUID(uuidString: a),
+                  let b = query["onto"], let onto = UUID(uuidString: b) else {
+                return ("400 Bad Request", "application/json", Data(#"{"error":"bad id"}"#.utf8))
+            }
+            moveProject(id, onto: onto)
+            return ("200 OK", "application/json", Data(#"{"ok":true}"#.utf8))
         case "/action":
             guard let s = query["id"], let id = UUID(uuidString: s), let act = query["do"] else {
                 return ("400 Bad Request", "application/json", Data(#"{"error":"bad id"}"#.utf8))
