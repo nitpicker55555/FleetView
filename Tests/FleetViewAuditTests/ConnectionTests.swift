@@ -84,7 +84,7 @@ final class ConnectionTests: XCTestCase {
         let start = Date()
         let outcome = try blocking {
             await RouteRace.run([Self.lanIP, Self.local, Self.ts], machineId: Self.me, grace: grace,
-                                deadline: deadline, probe: net.probe)
+                                deadline: deadline, probe: { @Sendable r in try await net.probe(r) })
         }
         return (outcome, Date().timeIntervalSince(start))
     }
@@ -191,7 +191,7 @@ final class ConnectionTests: XCTestCase {
         let up = FakeNet(routes: [Self.lanIP: .fail(after: 0), Self.local: .fail(after: 0),
                                   Self.ts: .answer(after: 0, id: Self.me)])
         let rounds = Rounds([down, down, down, up])
-        let c = MacConnection(mac: Self.mac, probe: rounds.probe, sleep: { _ in }, jitter: { 0 },
+        let c = MacConnection(mac: Self.mac, probe: { @Sendable r in try await rounds.probe(r) }, sleep: { _ in }, jitter: { 0 },
                               now: { Date(timeIntervalSince1970: 100) })
         try blocking { await c.reconnect() }
         let seen = try statuses(c) { if case .connected = $0 { return true }; return false }
@@ -210,7 +210,7 @@ final class ConnectionTests: XCTestCase {
                                   Self.ts: .fail(after: 0)])
         let rounds = Rounds([down, up])
         // A wait that would last an hour: only a reconnect can end it.
-        let c = MacConnection(mac: Self.mac, probe: rounds.probe,
+        let c = MacConnection(mac: Self.mac, probe: { @Sendable r in try await rounds.probe(r) },
                               sleep: { try await Task.sleep(for: .seconds(3600 * $0 + 3600)) }, jitter: { 0 })
         try blocking { await c.reconnect() }
         _ = try statuses(c) { $0 == .connecting(attempt: 1) }
@@ -222,7 +222,7 @@ final class ConnectionTests: XCTestCase {
     }
 
     func testStopSaysStopped() throws {
-        let c = MacConnection(mac: Self.mac, probe: FakeNet(routes: [:]).probe, sleep: { _ in }, jitter: { 0 })
+        let c = MacConnection(mac: Self.mac, probe: { @Sendable r in try await FakeNet(routes: [:]).probe(r) }, sleep: { _ in }, jitter: { 0 })
         try blocking { await c.reconnect(); await c.stop() }
         let s = try blocking { await c.status }
         XCTAssertEqual(s, .stopped)
