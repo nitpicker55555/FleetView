@@ -1,0 +1,256 @@
+# One release, both platforms: the Mac app and the iPhone app are built from the same tag, share
+# its version, and are attached to the same GitHub release.
+#
+#   git tag v0.6.0 && git push origin v0.6.0     → test, build both, publish release v0.6.0
+#   git tag v0.6.0-rc.1 && git push …            → same, but marked pre-release
+#   Actions → Release → Run workflow             → dry run: builds both, publishes nothing
+#
+# A pre-release matters: the Mac app's "Check for Updates" reads /releases/latest, which GitHub
+# answers with the newest NON-pre-release. -rc tags exercise this whole pipeline without offering
+# anything to anyone's running FleetView.
+#
+# Asset names are load-bearing: SelfUpdate installs the FIRST asset ending in `.zip` and expects
+# `FleetView.app` at the top of it. The iPhone app is therefore an `.ipa`, never a `.zip`.
+# The three build jobs run on the owner's own Mac (label fleetview-mac), not GitHub's hosted macOS
+# pool, which can queue for a long time. The repository is public, so a self-hosted runner is only
+# safe while nothing here triggers on pull requests: tags and manual runs need write access, and
+# `github.actor == github.repository_owner` is a second lock on top of the tag ruleset.
+#
+# Signing, in order of preference (every step degrades with a warning, never a hard failure, when
+# its secrets are missing — so a dry run on a Mac without the certs still produces a build):
+#   macOS — "Developer ID Application" from Apple, then notarytool submit + stapler staple, so
+#           Gatekeeper lets other users run the release. Without MAC_DEV_ID_P12 the app is signed
+#           with the local "FleetView Local Signing" identity (or ad-hoc), which only works on the
+#           owner's Mac. One-time setup:
+#             Keychain Access → export the Developer ID cert + private key as .p12 →
+#               base64 -i devid.p12 | gh secret set MAC_DEV_ID_P12
+#               gh secret set MAC_DEV_ID_P12_PASSWORD
+#           App Store Connect → Users and Access → App Store Connect API key (role Admin) →
+#               base64 -i AuthKey_XXX.p8 | gh secret set ASC_AUTH_KEY
+#               gh secret set ASC_KEY_ID ; gh secret set ASC_ISSUER_ID
+#   iOS   — "Apple Distribution" from Apple, archive + export (app-store-connect) + altool upload
+#           to TestFlight. Without IOS_DIST_P12 the job falls back to the unsigned .ipa that
+#           Sideloadly/AltStore re-signs on install. Setup:
+#               base64 -i distribution.p12 | gh secret set IOS_DIST_P12
+#               gh secret set IOS_DIST_P12_PASSWORD
+#               gh secret set APPLE_TEAM_ID      # 10-char Team ID
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to stamp on the dry-run builds (no leading v)"
+        default: "0.0.0-dev"
+
+permissions:
+  contents: write
+
+env:
+  # Tag v0.6.0 → 0.6.0; a manual run uses the input.
+  VERSION: ${{ github.event_name == 'push' && github.ref_name || format('v{0}', inputs.version) }}
+
+jobs:
+  test:
+    runs-on: [self-hosted, fleetview-mac]
+    if: github.actor == github.repository_owner
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift run FleetViewAuditTests
+
+  mac:
+    needs: test
+    runs-on: [self-hosted, fleetview-mac]
+    if: github.actor == github.repository_owner
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }       # the build number is the commit count
+
+      # Import a .p12 into a throwaway keychain (never the runner's login keychain) and put it on
+      # the search list. $RUNNER_TEMP is wiped when the job ends.
+      - name: Import Developer ID identity
+        env:
+          P12: ${{ secrets.MAC_DEV_ID_P12 }}
+          P12_PASSWORD: ${{ secrets.MAC_DEV_ID_P12_PASSWORD }}
+        run: |
+          if [ -z "$P12" ]; then
+            echo "::warning::MAC_DEV_ID_P12 not set — release will NOT be notarized; Gatekeeper will block it for other users"
+            exit 0
+          fi
+          kc="$RUNNER_TEMP/fv.keychain-db"; pw="$(uuidgen)"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$pw" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$pw" "$kc"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pw" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+
+      - name: Package
+        # SKIP_TREEFLOW: the script would otherwise stop at an interactive prompt.
+        # FV_SIGN_ID picks the Developer ID identity when one is in the keychain; package_app.sh
+        # falls back to "FleetView Local Signing" and then ad-hoc. A stable Developer ID identity
+        # is what keeps users' TCC grants (Full Disk Access included) alive across self-updates —
+        # see CLAUDE.md and docs/design/2026-08-23-tcc-permissions.md.
+        run: |
+          DEV_ID="$(security find-identity -p codesigning -v | grep 'Developer ID Application' | head -n1 | sed -E 's/^[0-9]+\) [0-9A-F]+ "(.*)"$/\1/')"
+          if [ -n "$DEV_ID" ]; then
+            export FV_SIGN_ID="$DEV_ID"
+            echo "▸ signing as: $DEV_ID"
+          else
+            echo "::warning::no Developer ID Application identity — falling back to local/ad-hoc signing"
+          fi
+          FV_VERSION="${VERSION#v}" SKIP_TREEFLOW=1 ./scripts/package_app.sh
+
+      - name: Zip
+        # ditto, not zip: it keeps the bundle's symlinks, modes and xattrs, which is what
+        # SelfUpdate's own `ditto -x -k` expects to unpack.
+        run: |
+          codesign -dv FleetView.app 2>&1 | grep -E 'Authority|Signature' || true
+          ditto -c -k --keepParent FleetView.app "FleetView-${VERSION#v}.zip"
+
+      # Notarize with Apple (the zip is what notarytool takes), then staple the ticket into the
+      # bundle and re-zip — the uploaded asset must contain the stapled app, or Gatekeeper on a
+      # machine that has never seen the ticket will still prompt. Requires the ASC API key secrets.
+      - name: Notarize and staple
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_AUTH_KEY: ${{ secrets.ASC_AUTH_KEY }}
+        run: |
+          if [ -z "$ASC_AUTH_KEY" ]; then
+            echo "::warning::ASC_AUTH_KEY not set — skipping notarization; the release will be signed but NOT notarized"
+            exit 0
+          fi
+          echo "$ASC_AUTH_KEY" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+          chmod 600 "$RUNNER_TEMP/AuthKey.p8"
+          ZIP="FleetView-${VERSION#v}.zip"
+          xcrun notarytool submit "$ZIP" --wait \
+            --key "$RUNNER_TEMP/AuthKey.p8" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID"
+          xcrun stapler staple FleetView.app
+          rm -f "$ZIP"
+          ditto -c -k --keepParent FleetView.app "$ZIP"
+          rm -f "$RUNNER_TEMP/AuthKey.p8"
+
+      - uses: actions/upload-artifact@v4
+        with: { name: mac, path: "FleetView-*.zip" }
+
+  ios:
+    needs: test
+    runs-on: [self-hosted, fleetview-mac]
+    if: github.actor == github.repository_owner
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: brew install xcodegen
+      - name: Generate project
+        working-directory: iOS
+        run: xcodegen
+
+      - name: Import Apple Distribution identity
+        env:
+          P12: ${{ secrets.IOS_DIST_P12 }}
+          P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
+        run: |
+          if [ -z "$P12" ]; then
+            echo "::warning::IOS_DIST_P12 not set — iOS build will be UNSIGNED (sideload only, no TestFlight)"
+            exit 0
+          fi
+          kc="$RUNNER_TEMP/fv-ios.keychain-db"; pw="$(uuidgen)"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$pw" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$pw" "$kc"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pw" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+
+      # Paid account: sign with Apple Distribution, archive, export for App Store Connect, upload
+      # to TestFlight. Without the identity in the keychain, fall back to the unsigned .ipa that
+      # Sideloadly / AltStore re-sign on the user's device (free 7-day provisioning).
+      - name: Build
+        working-directory: iOS
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_AUTH_KEY: ${{ secrets.ASC_AUTH_KEY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          VERSION_NOV="${VERSION#v}"
+          BUILD_NO="$(git rev-list --count HEAD)"
+          if ! security find-identity -p codesigning -v | grep -q 'Apple Distribution'; then
+            echo "::warning::no Apple Distribution identity — building unsigned ipa for sideloading"
+            xcodebuild build \
+              -project FleetViewMobile.xcodeproj -scheme FleetViewMobile \
+              -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+              -derivedDataPath build \
+              MARKETING_VERSION="$VERSION_NOV" CURRENT_PROJECT_VERSION="$BUILD_NO" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+              | tail -n 30
+            app=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -n1)
+            test -n "$app" || { echo "no .app produced"; exit 1; }
+            mkdir -p Payload && cp -R "$app" Payload/
+            zip -qry "FleetView-iOS-${VERSION_NOV}.ipa" Payload
+            exit 0
+          fi
+          xcodebuild archive \
+            -project FleetViewMobile.xcodeproj -scheme FleetViewMobile \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath build/FleetView.xcarchive \
+            -allowProvisioningUpdates \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic \
+            MARKETING_VERSION="$VERSION_NOV" CURRENT_PROJECT_VERSION="$BUILD_NO" \
+            | tail -n 30
+          cat > build/ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>teamID</key><string>$APPLE_TEAM_ID</string>
+            <key>uploadSymbols</key><true/>
+            <key>uploadBitcode</key><false/>
+          </dict></plist>
+          EOF
+          xcodebuild -exportArchive \
+            -archivePath build/FleetView.xcarchive \
+            -exportOptionsPlist build/ExportOptions.plist \
+            -exportPath build/export
+          ipa=$(find build/export -maxdepth 1 -name '*.ipa' | head -n1)
+          test -n "$ipa" || { echo "no .ipa exported"; exit 1; }
+          cp "$ipa" "FleetView-iOS-${VERSION_NOV}.ipa"
+          # Also upload straight to App Store Connect so the build lands in TestFlight.
+          if [ -n "$ASC_AUTH_KEY" ]; then
+            echo "$ASC_AUTH_KEY" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+            chmod 600 "$RUNNER_TEMP/AuthKey.p8"
+            xcrun altool --upload-app -t ios -f "FleetView-iOS-${VERSION_NOV}.ipa" \
+              --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" \
+              --asc-key-path "$RUNNER_TEMP/AuthKey.p8"
+            rm -f "$RUNNER_TEMP/AuthKey.p8"
+          else
+            echo "::warning::ASC_AUTH_KEY not set — ipa built but not uploaded to TestFlight"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with: { name: ios, path: "iOS/FleetView-iOS-*.ipa" }
+
+  publish:
+    # Only for a pushed tag, and only when BOTH platforms built — a release with one half is worse
+    # than none, since the Mac's updater would offer it.
+    if: github.event_name == 'push'
+    needs: [mac, ios]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          flags="--generate-notes"
+          case "$VERSION" in *-*) flags="$flags --prerelease" ;; esac
+          gh release create "$VERSION" dist/* --repo "$REPO" --title "$VERSION" $flags
