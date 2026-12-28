@@ -29,6 +29,11 @@ options:
 packages:
   FleetView:
     path: ..
+  # The terminal tab draws /term's PTY stream with SwiftTerm — the same library the Mac app's
+  # windows use (the root Package.swift pins it; the iOS project needs its own reference).
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm
+    from: "1.2.0"
 
 targets:
   FleetViewMobile:
@@ -39,6 +44,8 @@ targets:
     dependencies:
       - package: FleetView
         product: FleetViewClient
+      - package: SwiftTerm
+        product: SwiftTerm
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).mobile
@@ -55,6 +62,9 @@ targets:
           FleetView connects to the FleetView app on your Mac over your local network.
         INFOPLIST_KEY_NSCameraUsageDescription: >-
           The camera scans the pairing code your Mac shows.
+        # A photo attached from the composer is uploaded to the Mac (PhotosPicker reads it).
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: >-
+          Photos you attach to a card are uploaded to the Mac and their path is typed into it.
     info:
       path: FleetViewMobile/Info.plist
       properties:

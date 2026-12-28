@@ -4,8 +4,8 @@
 |---|---|
 | 文档类型 | 设计文档 |
 | 创建日期 | 2026-12-25 |
-| 最后更新 | 2026-12-25 |
-| 状态 | 实现中（phase 1） |
+| 最后更新 | 2026-12-27 |
+| 状态 | 实现中（phases 1–5 done; 6–7 open） |
 | 对应代码版本 | `8e968e6` |
 | 待决事项 | [Open questions](#open-questions) |
 
@@ -323,6 +323,67 @@ Each phase ends with something usable and verified; nothing in the web page is r
 toolchain (SwiftTerm ships a `.metal` shader) — `xcodebuild -downloadComponent MetalToolchain` (no
 sudo needed; it fails with "Failed fetching catalog" inside a network sandbox). Without it the build
 fails at SwiftTerm even on an untouched tree. Installed on 2026-12-25; the full tree now builds.
+
+**Phase 2** (2026-12-26, `ios-client/phase-2-stream`):
+
+- Hand-rolled WebSocket upgrade + framing in `HTTPConnection` on the existing port; `/stream`
+  doorbell: `hello` (carries `api`), `state`, `conv` (after `sub`), `attn`; server ping every 15 s.
+- Bonjour `_fleetview._tcp` advertised with TXT `{id, api}`.
+- App side used long polls only; that gap is closed in phase 3 below.
+
+**Phases 3+4** (2026-12-27, `feat/ios-phases-3-5`):
+
+- Shared wire types: conversation types (`ConvMsg`/`ConvEdit`/`ConvImage`/`ConvOption`/`ConvInfo`/
+  `ConvResult`/`TypeOutcome`) moved into `FleetViewClient`, server encodes with them — byte-identical
+  output pinned by fixed-string encode tests, so ETags and the web page are unaffected.
+- Mutations accept POST: `/type`, `/key`, `/action` merge a JSON body into the query params (body
+  wins); GET unchanged for the page and CLI. `APIClient` gained typed methods (`conversation`,
+  `conversationImage`, `type` POST + `typeGet`, `key`, `upload`, `capture`, `action`, `rewind`) with a
+  shared per-URL ETag store, plus an async `StreamClient` on `URLSessionWebSocketTask`. `/stream`
+  gained `files` and `pm` events. `FleetAPI.version` = 2.
+- `/term` (WebSocket): `TermBridge` (forkpty) runs
+  `tmux -L fleetview -u attach -f ignore-size -t fv_<id>` (tmux 3.8 supports the flag; older tmux
+  omits it); `takeover=1` drops the flag so the phone sets the size. Binary frames are raw PTY bytes
+  both ways, text frames `{"t":"resize","cols","rows"}` via TIOCSWINSZ. PTY I/O on a dedicated serial
+  queue, never the main actor. Closing the socket kills only that attach client, never the session —
+  verified by a scratch-socket integration test (`tmux -L fv-test-*`, never the production socket).
+- App: `ChatStore` (anchor incremental + `before=` paging, slim→full tool expansion, images, option
+  buttons, pendingTool Stop, `POST /type?wait=1` with nonce-deduped retries, rewind, `/upload` →
+  insert path, cut-prompt offer), `StreamStore` (doorbell → ETag re-fetch; long polls stay as the
+  fallback, so updates never stop; backoff 0.5–10 s + route re-race; foreground hard reset; ~30 s
+  background close; connection pill), `Notifier` (local notifications from `attn` + "N cards finished
+  while you were away" + deep links), `NWBrowser` Bonjour browse feeding candidate routes, Inbox tab,
+  card Chat | Terminal | More, chat views, and the terminal: SwiftTerm over `/term` with an
+  accessory key bar, pinch font size, and Take over (re-attach `takeover=1`, resize only while the
+  tab is in front). Tabs: Board / Inbox / Settings. `iOS/project.yml` pins SwiftTerm like the root
+  package.
+- Checked: `swift build`; 270 tests (`swift run FleetViewAuditTests`) incl. real-`state.json`
+  round-trips and the scratch-tmux `/term` test; app builds for the simulator with Swift 6 strict
+  concurrency, zero warnings.
+
+**Phase 5** (2026-12-27, same branch):
+
+- `FleetViewClient` gained Codable wire types for `/manager*`, `/files`, `/browse`, `/read`, `/save`,
+  `/triggers`, `/fleet-triggers`, `/commits`, `/writers`, `/repo`, archive/restore; the server encodes
+  with them via a shared sorted-keys encoder (`FleetWire`), pinned byte-for-byte by tests. `/files`
+  stays a raw passthrough — its meta is written by the external `fleetview-send`, so its ETag must
+  stay over the raw bytes.
+- ntfy (opt-in, off by default): an Optional `ntfy: {topic, server?}` field in `state.json`
+  (absent = off), set over `POST /ntfy` with a JSON body (`{"topic":…,"server":…}`, `{"off":"1"}`
+  to clear; `GET /ntfy` only reports the setting — the keys are honored from the body alone, so a
+  cross-site form POST with them in the action URL's query string cannot repoint the hook), and
+  posted from the `StreamHub` `attn` path — so it works headless — fire-and-forget with its own
+  queue and timeouts. Tested against a copy of a real `state.json` and a stub HTTP server; no
+  third-party calls in tests.
+- App: PM tab (chat + side threads via `/manager/thread`, `/manager/ask`), Files tab (outbox with
+  Quick Look/share + `/browse` project browser + markdown editing with `/save`'s version check and
+  409 conflict), card More tab (agent triggers, commits + uncommitted files, files under the card's
+  cwd, `/ask` side question), fleet triggers ⚡ on the Board toolbar, archive view + swipe
+  archive/restore. `files`/`pm` doorbell events drive tab badges.
+- Share extension: skipped — free provisioning (placeholder bundle id, no team) cannot grant the
+  App Groups entitlement the token handoff needs; revisit with a paid account (phase 6).
+- Checked: `swift build`; 320 tests (`swift run FleetViewAuditTests`), incl. env-gated real-file
+  wire round-trips; app builds for the simulator, zero warnings.
 
 ## Verification
 

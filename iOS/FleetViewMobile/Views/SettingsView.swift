@@ -19,6 +19,9 @@ struct SettingsView: View {
                             }
                         }
                         Text(addresses(mac)).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        if let board = fleet.boards[mac.id] {
+                            Text(streamState(board)).font(.caption).foregroundStyle(.secondary)
+                        }
                         Text("Paired \(mac.pairedAt.formatted(date: .abbreviated, time: .shortened))")
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -27,6 +30,18 @@ struct SettingsView: View {
                     }
                 }
                 Button { pairing = true } label: { Label("Pair a Mac", systemImage: "plus") }
+            }
+            Section {
+                Toggle("Card attention", isOn: Binding(
+                    get: { fleet.notifier.enabled },
+                    set: { on in
+                        fleet.notifier.enabled = on
+                        if on { fleet.notifier.requestAuthorization() }
+                    }))
+            } header: {
+                Text("Notifications")
+            } footer: {
+                Text("Local notifications when a card needs you, finishes, or exits, and a summary when you come back. Push needs a paid developer account; until then these are local.")
             }
             Section {
                 LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")
@@ -53,5 +68,14 @@ struct SettingsView: View {
     private func addresses(_ mac: PairedMac) -> String {
         [mac.machine.lan, mac.machine.host.map { "\($0).local" }, mac.machine.tailscale]
             .compactMap { $0 }.map { "\($0):\(mac.machine.port)" }.joined(separator: " · ")
+    }
+
+    private func streamState(_ board: BoardStore) -> String {
+        switch board.stream.state {
+        case .connected: return "live updates on"
+        case .connecting: return "live updates connecting"
+        case .reconnecting(let n): return "live updates reconnecting (\(n))"
+        case .idle: return "live updates off"
+        }
     }
 }

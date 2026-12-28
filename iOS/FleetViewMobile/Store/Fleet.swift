@@ -4,16 +4,27 @@ import Network
 import Observation
 import UIKit
 
+/// A pending "open this card" request (notification tap or `fleetview://card` link). A plain
+/// struct so SwiftUI's `onChange(of:)` can compare it.
+struct CardRef: Equatable, Sendable {
+    let machineId: String
+    let cardId: String
+}
+
 /// The app's root model: the paired Macs, a `BoardStore` for each, and the two things that
 /// make every one of them reconnect — the network changing and the app coming back.
 @MainActor @Observable
 final class Fleet {
     let macs = MacList()
+    let notifier = Notifier()
+    private let bonjour = BonjourBrowser()
     private(set) var boards: [String: BoardStore] = [:]
     private let path = NWPathMonitor()
     private var lastPath: NWPath?
     private var active = false
     private var debounce: Task<Void, Never>?
+    /// A notification tap (or a fleetview://card link) waiting to be shown by the board.
+    private(set) var openCard: CardRef?
 
     init() {
         for mac in macs.macs { makeBoard(mac) }
@@ -21,6 +32,10 @@ final class Fleet {
             Task { @MainActor in self?.pathChanged(p) }
         }
         path.start(queue: DispatchQueue(label: "FleetView.path"))
+        notifier.onOpenCard = { [weak self] machineId, cardId in self?.openCardLink(machineId: machineId, cardId: cardId) }
+        // Bonjour answers become extra candidate routes for the paired Mac they name.
+        bonjour.onUpdate = { [weak self] routes in self?.applyBonjour(routes) }
+        bonjour.start()
     }
 
     var current: BoardStore? {
@@ -29,15 +44,40 @@ final class Fleet {
 
     // MARK: - Lifecycle
 
-    /// Foreground. Whatever iOS left of the connections is presumed dead: race every Mac again.
+    /// Foreground. Whatever iOS left of the connections is presumed dead: race every Mac again —
+    /// which hard-resets the stream sockets and re-fetches everything with its ETags.
     func becameActive() {
         active = true
+        notifier.becameActive()
         boards.values.forEach { $0.reconnect() }
     }
 
     func wentToBackground() {
         active = false
+        notifier.wentToBackground()
         boards.values.forEach { $0.stop() }
+    }
+
+    // MARK: - Deep links
+
+    /// `fleetview://card?m=<machineId>&id=<cardId>` — a notification tap lands here.
+    func openCardLink(machineId: String, cardId: String) {
+        if boards[machineId] != nil { macs.selectedId = machineId }
+        openCard = CardRef(machineId: machineId, cardId: cardId)
+    }
+
+    /// The board consumed the request.
+    func consumeOpenCard() -> CardRef? {
+        defer { openCard = nil }
+        return openCard
+    }
+
+    // MARK: - Bonjour
+
+    private func applyBonjour(_ routes: [String: [Route]]) {
+        for (id, rs) in routes where boards[id] != nil {
+            boards[id]?.setExtraRoutes(rs)
+        }
     }
 
     /// Wi-Fi to cellular, Tailscale up or down, a new network. Debounced: one change often arrives
@@ -124,6 +164,7 @@ final class Fleet {
 
     func unpair(_ id: String) {
         boards[id]?.stop()
+        boards[id]?.stream.close()
         boards[id] = nil
         BoardCache.remove(id)
         macs.remove(id)
@@ -132,6 +173,7 @@ final class Fleet {
     private func makeBoard(_ mac: PairedMac) {
         let board = BoardStore(mac: mac)
         board.onMacChanged = { [weak self] m in self?.macs.update(m) }
+        board.notifier = notifier
         boards[mac.id] = board
     }
 

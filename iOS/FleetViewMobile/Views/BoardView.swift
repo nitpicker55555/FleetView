@@ -5,9 +5,14 @@ import SwiftUI
 struct BoardView: View {
     @Environment(Fleet.self) private var fleet
     let board: BoardStore
-    @State private var showSettings = false
     @State private var pairing = false
-    @State private var selected: WebSnapshot.Term?
+    @State private var selectedId: String?
+    /// The ⚡ list (fleet triggers) — the web's main-dashboard header button.
+    @State private var fleetTriggers = false
+    /// A project's archive drawer (removed cards, restorable).
+    @State private var archiveProject: WebSnapshot.Proj?
+    /// Card row swipe: remove archives server-side (`/action?do=remove`).
+    @State private var confirmArchive: WebSnapshot.Term?
 
     var body: some View {
         NavigationStack {
@@ -23,19 +28,49 @@ struct BoardView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { macMenu }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                    Button { fleetTriggers = true } label: {
+                        let running = board.snapshot?.fleetTriggersRunning ?? 0
+                        Image(systemName: "bolt")
+                            .badge(running > 0 ? "\(running)" : nil)
+                    }
+                    .accessibilityLabel("Fleet triggers")
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 ConnectionPill(board: board).padding(.vertical, 6)
             }
             .refreshable { board.reconnect() }
-            .sheet(item: $selected) { term in
-                NavigationStack { CardDetailView(board: board, termId: term.id) }
+            // A notification tap (fleetview://card) lands here: open that card's sheet.
+            .onChange(of: fleet.openCard, initial: true) { _, req in
+                guard let req, req.machineId == board.machineId else { return }
+                _ = fleet.consumeOpenCard()
+                selectedId = req.cardId
+            }
+            .sheet(item: Binding(get: { selectedId.map(CardSheet.init) }, set: { selectedId = $0?.id })) { sheet in
+                NavigationStack { CardDetailView(board: board, termId: sheet.id) }
                     .presentationDetents([.medium, .large])
             }
-            .sheet(isPresented: $showSettings) { NavigationStack { SettingsView() } }
             .sheet(isPresented: $pairing) { NavigationStack { PairView(onDone: { pairing = false }) } }
+            .sheet(isPresented: $fleetTriggers) {
+                FleetTriggersView(board: board)
+            }
+            .sheet(item: $archiveProject) { project in
+                ArchiveView(board: board, project: project)
+            }
+            .confirmationDialog("Archive \(confirmArchive?.name ?? "")?", isPresented: Binding(
+                get: { confirmArchive != nil }, set: { if !$0 { confirmArchive = nil } }), titleVisibility: .visible) {
+                Button("Archive", role: .destructive) {
+                    if let t = confirmArchive, let id = UUID(uuidString: t.id) {
+                        Task {
+                            _ = try? await board.api()?.action(id: id, do: "remove")
+                            board.refetchState()
+                        }
+                    }
+                    confirmArchive = nil
+                }
+            } message: {
+                Text("The card leaves the board and lands in the project's history, restorable from there.")
+            }
         }
     }
 
@@ -88,6 +123,13 @@ struct BoardView: View {
                         Spacer()
                         let running = (byProject[project.id] ?? []).filter { $0.status == "working" }.count
                         if running > 0 { Text("\(running) running").foregroundStyle(.blue) }
+                        // The project's history (removed cards): shown when there is any.
+                        if let h = project.history, h > 0 {
+                            Button { archiveProject = project } label: {
+                                Label("\(h)", systemImage: "archivebox").font(.caption)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
             }
@@ -100,9 +142,15 @@ struct BoardView: View {
     }
 
     private func row(_ t: WebSnapshot.Term, project: String?) -> some View {
-        Button { selected = t } label: { CardRow(board: board, term: t, project: project) }
+        Button { selectedId = t.id } label: { CardRow(board: board, term: t, project: project) }
             .buttonStyle(.plain)
+            .swipeActions {
+                // Removing a card archives it server-side (it stays in the project's history).
+                Button("Archive", role: .destructive) { confirmArchive = t }
+            }
     }
+
+    private struct CardSheet: Identifiable { let id: String }
 
     /// Live cards before dead ones; otherwise the Mac's order, which is the board's.
     static func ordered(_ cards: [WebSnapshot.Term]) -> [WebSnapshot.Term] {
@@ -239,7 +287,10 @@ struct ConnectionPill: View {
         switch board.link {
         case .connected(let kind, let verified):
             let via = kind == .lan ? "Wi-Fi" : kind == .tailscale ? "Tailscale" : "Relay"
-            return verified ? "Connected · \(via)" : "Connected · \(via) · update FleetView on the Mac"
+            var s = verified ? "Connected · \(via)" : "Connected · \(via) · update FleetView on the Mac"
+            // The long poll keeps the board coming even while the doorbell socket reconnects.
+            if case .reconnecting = board.stream.state { s += " · live updates reconnecting" }
+            return s
         case .connecting:
             return board.fromCache ? "Connecting · showing \(age(now))" : "Connecting…"
         case .offline:
