@@ -67,7 +67,9 @@ public enum FileText {
         let eol: EOL = crlf > 0 ? .crlf : .lf
         // The rule above in one check: whatever this file is, saving it unchanged must give back its
         // bytes. Anything that does not (a second BOM, which String(data:) also strips) is read-only.
-        if bom || crlf > 0, encode(text, eol: eol, bom: bom) != data {
+        // Checked on the bytes, not left to the comparison: whether String(data:) strips a second BOM
+        // depends on the Foundation version (macOS 15 keeps it, so the file would round-trip by luck).
+        if body.starts(with: [0xEF, 0xBB, 0xBF]) || ((bom || crlf > 0) && encode(text, eol: eol, bom: bom) != data) {
             return Decoded(text: text, eol: eol, bom: bom, readOnlyReason: .notRoundTrip)
         }
         return Decoded(text: text, eol: eol, bom: bom, readOnlyReason: nil)
