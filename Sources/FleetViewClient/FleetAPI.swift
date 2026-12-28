@@ -6,8 +6,10 @@ import Foundation
 /// - 0: anything before the field (an older FleetView): the web page's endpoints, long polls.
 /// - 1: `/ping` names the machine (`id`), so a client racing several routes can tell it reached
 ///      the Mac it paired with and not whoever has that LAN address now.
+/// - 2: `/term` (a WebSocket PTY bridge to `tmux attach`), `/stream` rings `files` and `pm` too,
+///      and `/type`, `/key`, `/action` accept a POST JSON body merged into the query params.
 public enum FleetAPI {
-    public static let version = 1
+    public static let version = 2
 }
 
 /// `GET /ping`: how this client reaches the Mac, answered off the main actor so it times the link.

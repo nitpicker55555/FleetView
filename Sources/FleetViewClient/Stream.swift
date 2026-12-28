@@ -17,6 +17,10 @@ public struct StreamEvent: Codable, Sendable, Equatable {
         case conv
         /// A card needs attention (`id`, `attn`, `name`, `prompt`): what a notification is for.
         case attn
+        /// The file outbox (`/files`) changed — an agent handed something over.
+        case files
+        /// The PM's inbox (`~/.fleetview/pm/inbox.jsonl`) changed — a status digest arrived.
+        case pm
     }
 
     /// Why a card wants attention.

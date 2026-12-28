@@ -25,6 +25,48 @@ public enum WebSocketCodec {
             && headers["sec-websocket-version"] == "13"
     }
 
+    /// Whether an upgrade request's `Origin` may proceed, against the `Host` it asked for.
+    ///
+    /// A browser sends Origin on every WebSocket — same-origin pages too — and it is the one
+    /// statement a cross-site page cannot forge: without this check, any website could open
+    /// ws://<mac>:8080/term?id=… and drive a terminal (cross-site WebSocket hijacking; the page's
+    /// own JS is not needed, a plain `new WebSocket(...)` from any origin suffices). So a request
+    /// that carries an Origin must be same-origin: the Origin's host and port equal to the Host
+    /// header's. The scheme is ignored (http vs https, ws vs wss — only the authority matters).
+    /// A request with no Origin — the iOS app's URLSessionWebSocketTask, curl, the CLI tools — is
+    /// not a browser page and stays allowed, exactly as before. An Origin that cannot be parsed
+    /// (including the literal `null`, which sandboxed frames send) is refused.
+    public static func checkOrigin(_ origin: String?, host: String?) -> Bool {
+        guard let origin, !origin.trimmingCharacters(in: .whitespaces).isEmpty else { return true }
+        guard let host, !host.isEmpty else { return false }
+        guard let url = URL(string: origin.trimmingCharacters(in: .whitespaces)),
+              let originHost = url.host else { return false }
+        let originPort = url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)
+        let (hostName, hostPort) = splitHostPort(host)
+        return originHost.lowercased() == hostName.lowercased() && originPort == (hostPort ?? 80)
+    }
+
+    /// The `Host` header split into name and port: `mac.local:8080`, `[::1]:8080`, or a bare name
+    /// (port 80). A bare IPv6 literal has several colons and no brackets, so a colon only counts as
+    /// the port separator when everything after it is digits and nothing before it is a colon.
+    private static func splitHostPort(_ host: String) -> (String, Int?) {
+        if host.hasPrefix("[") {
+            guard let close = host.firstIndex(of: "]") else { return (host, nil) }
+            // The literal without its brackets, the way `URL.host` reports it.
+            let name = String(host[host.index(after: host.startIndex)..<close])
+            let rest = host[host.index(after: close)...]
+            if rest.hasPrefix(":"), let port = Int(rest.dropFirst()) { return (name, port) }
+            return (name, nil)
+        }
+        if let colon = host.lastIndex(of: ":") {
+            let port = host[host.index(after: colon)...]
+            if !port.isEmpty, port.allSatisfy(\.isNumber), !host[..<colon].contains(":") {
+                return (String(host[..<colon]), Int(port))
+            }
+        }
+        return (host, nil)
+    }
+
     /// The 101 response for an accepted upgrade.
     public static func handshakeResponse(key: String) -> Data {
         Data(("HTTP/1.1 101 Switching Protocols\r\n" +
