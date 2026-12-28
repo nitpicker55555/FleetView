@@ -18,6 +18,30 @@ final class WebSocketTests: XCTestCase {
         XCTAssertFalse(WebSocketCodec.isUpgrade(plain))
     }
 
+    /// The Origin rule on /stream and /term upgrades: a request that carries an Origin must be
+    /// same-origin with the Host it asked for (scheme-agnostic, port included); one without an
+    /// Origin — the iOS app, curl, the CLI — stays allowed.
+    func testOriginMustMatchTheHostWhenPresent() {
+        let host = "mini.local:8080"
+        XCTAssertTrue(WebSocketCodec.checkOrigin("http://mini.local:8080", host: host))
+        XCTAssertTrue(WebSocketCodec.checkOrigin("https://mini.local:8080", host: host), "scheme-agnostic")
+        XCTAssertTrue(WebSocketCodec.checkOrigin("http://MINI.local:8080", host: host), "host names are case-insensitive")
+        XCTAssertTrue(WebSocketCodec.checkOrigin(nil, host: host), "no Origin: the app, curl, the CLI")
+        XCTAssertTrue(WebSocketCodec.checkOrigin("", host: host))
+        XCTAssertFalse(WebSocketCodec.checkOrigin("http://evil.example", host: host), "another site")
+        XCTAssertFalse(WebSocketCodec.checkOrigin("http://mini.local:8081", host: host), "a different port")
+        XCTAssertFalse(WebSocketCodec.checkOrigin("http://mini.local", host: host), "port 80 is not 8080")
+        XCTAssertFalse(WebSocketCodec.checkOrigin("null", host: host), "a sandboxed frame's Origin")
+        XCTAssertFalse(WebSocketCodec.checkOrigin("not a url", host: host))
+        XCTAssertFalse(WebSocketCodec.checkOrigin("http://mini.local:8080", host: nil), "Origin but no Host")
+        // A Host without a port is port 80; bracketed IPv6 literals keep their port.
+        XCTAssertTrue(WebSocketCodec.checkOrigin("http://mini.local", host: "mini.local"))
+        XCTAssertTrue(WebSocketCodec.checkOrigin("http://[::1]:8080", host: "[::1]:8080"))
+        XCTAssertFalse(WebSocketCodec.checkOrigin("http://[::1]:8081", host: "[::1]:8080"))
+        XCTAssertTrue(WebSocketCodec.checkOrigin("http://192.168.1.9:8080", host: "192.168.1.9:8080"))
+        XCTAssertFalse(WebSocketCodec.checkOrigin("http://192.168.1.9:8080", host: "192.168.1.9:9090"))
+    }
+
     func testRFCExampleFrames() throws {
         // §5.7: a single-frame unmasked "Hello", and the same masked with 37 fa 21 3d.
         XCTAssertEqual([UInt8](WebSocketCodec.encode(.text("Hello"))), [0x81, 0x05, 0x48, 0x65, 0x6c, 0x6c, 0x6f])

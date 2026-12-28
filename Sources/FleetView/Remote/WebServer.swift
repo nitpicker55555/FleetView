@@ -3,6 +3,7 @@ import FleetViewAudit
 import FleetViewAuth
 import FleetViewClient
 import FleetViewFiles
+import FleetViewTerm
 import Foundation
 import IOKit
 import Network
@@ -170,7 +171,18 @@ final class WebServer {
         let raw = String(data: header, encoding: .utf8) ?? ""
         let request = HTTPRequestHead(raw: raw)
         let path = request?.path ?? "/"
-        let params = request?.query ?? [:]
+        var params = request?.query ?? [:]
+        // The mutation routes also take a POST JSON body whose keys merge into the params — the body
+        // wins when both name a key (WebBodyParams.merged). GET carries no body, so the web page and
+        // the CLI are answered exactly as before; this is what lets the app keep a prompt out of the
+        // URL, where it would land in every log the URL passes through. `/ntfy` is NOT merged: its
+        // topic=/server=/off= are honored from the body only — a cross-site HTML form POST can put
+        // them in the action URL's query string — so the body's own keys travel beside the query
+        // (WebBodyParams.bodyParams) and the handler's rule reads just those (NtfyRoute.mutation).
+        let ntfyBody = path == "/ntfy" ? WebBodyParams.bodyParams(body) : nil
+        if path == "/type" || path == "/key" || path == "/action" {
+            params = WebBodyParams.merged(query: params, body: body)
+        }
         let client = Self.clientAddress(conn)
         // A paired device names itself with its token. Phase 1 only attributes: a missing, unknown or
         // revoked token is still served, exactly as every browser is today. `requireAuth` (phase 2)
@@ -183,6 +195,7 @@ final class WebServer {
 
         if path == "/ping" { handlePing(conn, client.ip, params, scope); return }  // never the main actor
         if path == "/stream" { handleStream(conn, request, scope); return }                // a WebSocket
+        if path == "/term" { handleTerm(conn, request, params, scope); return }            // a WebSocket → PTY
         if path == "/pair" || path.hasPrefix("/pair/") || path == "/devices" || path.hasPrefix("/devices/") {
             handlePairing(conn, request, body, params, client.ip, scope); return           // no app state
         }
@@ -223,7 +236,8 @@ final class WebServer {
                 // Everything this request provokes — including state changes in handlers that know
                 // nothing about logging — is attributed to this browser, at this address.
                 let (status, type, body) = AuditContext.with(scope.actor, trace: scope.trace) {
-                    app.webResponse(path: path, query: params)
+                    app.webResponse(path: path, query: params, method: request?.method ?? "GET",
+                                    bodyParams: ntfyBody)
                 }
                 WebAudit.shared.finish(scope, status: status, bytes: body.count, query: params)
                 // The page is 390 KB and changes only with a build or the Mac's colours: kept by the
@@ -287,6 +301,17 @@ final class WebServer {
             send(conn, status: "426 Upgrade Required", type: "text/plain", body: Data("WebSocket only".utf8))
             return
         }
+        // Cross-site WebSocket hijacking: any website can ask for this upgrade, and without an
+        // Origin check it would get the doorbell. A request carrying an Origin must be
+        // same-origin with the Host it asked for; one without Origin (the app, curl, the CLI)
+        // is allowed. Refused before any handshake bytes go out.
+        guard WebSocketCodec.checkOrigin(head.headers["origin"], host: head.headers["host"]) else {
+            WebAudit.shared.finish(scope, status: "403 Forbidden", bytes: 0, query: head.query,
+                                   facts: ["ws.origin": .string(head.headers["origin"] ?? "")])
+            send(conn, status: "403 Forbidden", type: "text/plain",
+                 body: Data("cross-origin WebSocket refused".utf8))
+            return
+        }
         let leftover = HTTPReply.take(conn)?.leftover ?? Data()
         WebAudit.shared.finish(scope, status: "101 Switching Protocols", bytes: 0, query: head.query)
         let machine = WebSnapshot.Machine.current(port: port)
@@ -299,6 +324,85 @@ final class WebServer {
                 ws.start(leftover: leftover)
             }
         })
+    }
+
+    /// `GET /term?id=&cols=&rows=&takeover=1` with `Upgrade: websocket` — the card's terminal as a
+    /// PTY bridge (TermBridge): binary frames are raw PTY bytes in both directions, text frames are
+    /// control JSON (`{"t":"resize","cols":N,"rows":N}` → TIOCSWINSZ). The attach runs
+    /// `tmux -L fleetview -u attach -f ignore-size -t fv_<id>` — the phone watches the desktop-sized
+    /// screen — unless `takeover=1`, which drops the flag so the phone sets the size. Closing the
+    /// socket kills only this attach client, never the tmux session (see TermBridge).
+    private func handleTerm(_ conn: NWConnection, _ head: HTTPRequestHead?, _ query: [String: String],
+                            _ scope: WebAudit.Scope) {
+        func refuse(_ status: String, _ body: Data, facts: [String: AuditValue] = [:]) {
+            WebAudit.shared.finish(scope, status: status, bytes: body.count, query: query, facts: facts)
+            send(conn, status: status, type: "application/json", body: body, setCookie: scope.setCookie)
+        }
+        guard let head, let key = head.headers["sec-websocket-key"], WebSocketCodec.isUpgrade(head.headers) else {
+            refuse("426 Upgrade Required", Data("WebSocket only".utf8)); return
+        }
+        // Same Origin rule as /stream: a page on any other origin must not be able to drive a
+        // terminal through ws://<mac>:8080/term?id=…. No Origin (the app, curl, the CLI) stays allowed.
+        guard WebSocketCodec.checkOrigin(head.headers["origin"], host: head.headers["host"]) else {
+            refuse("403 Forbidden", Data(#"{"error":"cross-origin WebSocket refused"}"#.utf8),
+                   facts: ["ws.origin": .string(head.headers["origin"] ?? "")]); return
+        }
+        guard let s = query["id"], let id = UUID(uuidString: s) else {
+            refuse("400 Bad Request", Data(#"{"error":"bad id"}"#.utf8)); return
+        }
+        let cols = min(500, max(10, Int(query["cols"] ?? "") ?? 80))
+        let rows = min(200, max(4, Int(query["rows"] ?? "") ?? 24))
+        let takeover = query["takeover"] == "1"
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let app = self.app else {
+                refuse("503 Service Unavailable", Data(#"{"error":"no tmux"}"#.utf8)); return
+            }
+            // `app.remote.tmuxPath` is the only main-actor read here. Everything after — the
+            // has-session probe (a synchronous tmux spawn, one per attach), the handshake, the PTY
+            // bridge — runs on the server's queue, so a wedged tmux can never sit on the main
+            // thread; the probe itself is capped at tmuxTimeout (RemoteServer.sessionExists).
+            let tmuxPath = app.remote.tmuxPath
+            self.queue.async { [weak self] in
+                guard let self else { conn.cancel(); return }
+                guard let tmuxPath else {
+                    refuse("503 Service Unavailable", Data(#"{"error":"no tmux"}"#.utf8)); return
+                }
+                // A dead session would make the attach exit at once; say so before upgrading.
+                guard RemoteServer.sessionExists(tmuxPath: tmuxPath, id: id) else {
+                    refuse("404 Not Found", Data(#"{"error":"no such session"}"#.utf8),
+                           facts: ["term.id": .string(id.uuidString)])
+                    return
+                }
+                let session = RemoteServer.sessionName(for: id)
+                let leftover = HTTPReply.take(conn)?.leftover ?? Data()
+                WebAudit.shared.finish(scope, status: "101 Switching Protocols", bytes: 0, query: head.query,
+                                       facts: ["term.id": .string(id.uuidString),
+                                               "term.session": .string(session),
+                                               "term.takeover": .bool(takeover)])
+                conn.send(content: WebSocketCodec.handshakeResponse(key: key), completion: .contentProcessed { error in
+                    guard error == nil else { conn.cancel(); return }
+                    self.queue.async {
+                        let ws = WebSocketConnection(conn: conn, queue: self.queue)
+                        let bridge = TermBridge(tmuxPath: tmuxPath, socket: RemoteServer.socket, session: session,
+                                                takeover: takeover,
+                                                onOutput: { data in ws.send(binary: data) },
+                                                onExit: { _ in ws.close(code: 1000, reason: "tmux exited") })
+                        ws.onBinary = { data in bridge.write(data) }
+                        ws.onText = { text in
+                            guard let c = try? JSONDecoder().decode(TermControl.self, from: Data(text.utf8)),
+                                  c.t == .resize, let cols = c.cols, let rows = c.rows else { return }
+                            bridge.resize(cols: cols, rows: rows)
+                        }
+                        ws.onClose = { bridge.close() }
+                        if bridge.start(cols: cols, rows: rows) {
+                            ws.start(leftover: leftover)
+                        } else {
+                            ws.close(code: 1011, reason: "could not attach")
+                        }
+                    }
+                })
+            }
+        }
     }
 
     // MARK: - Pairing (the iPhone app)
@@ -797,7 +901,7 @@ final class WebServer {
         // A retry of a send already typed is answered with the first one's outcome, not typed again.
         let key = query["nonce"].flatMap { $0.isEmpty ? nil : s + "/" + $0 }
         if let key, !Self.claimSend(key, answer: { outcome in
-            answer("200 OK", Data(#"{"ok":true,"submit":"\#(outcome)","repeat":true}"#.utf8))
+            answer("200 OK", Self.typeReply(TypeReply(ok: true, submit: TypeOutcome(rawValue: outcome), repeat: true)))
         }) { return }
         DispatchQueue.main.async { [weak self] in
             guard let self, let app = self.app else {
@@ -809,12 +913,24 @@ final class WebServer {
                 AuditContext.with(scope.actor, trace: scope.trace) {
                     app.webType(id, text: query["text"] ?? "", enter: query["enter"] == "1") { outcome in
                         if let key { Self.settleSend(key, outcome.rawValue) }
-                        answer("200 OK", Data(#"{"ok":true,"submit":"\#(outcome.rawValue)"}"#.utf8))
+                        answer("200 OK", Self.typeReply(TypeReply(ok: true, submit: outcome)))
                     }
                 }
             }
         }
     }
+
+    /// The `/type` answer, encoded with the shared wire type. Sorted keys, as every JSON this server
+    /// sends: the plain answer is byte-for-byte `{"ok":true,"submit":"…"}` as it has always been.
+    private static func typeReply(_ reply: TypeReply) -> Data {
+        (try? wireEncoder.encode(reply)) ?? Data(#"{"ok":false}"#.utf8)
+    }
+
+    private static let wireEncoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.outputFormatting = [.sortedKeys]
+        return e
+    }()
 
     /// Sends by nonce (`/type?…&nonce=`): the outcome once known, and who is waiting for it until then.
     ///
@@ -927,7 +1043,11 @@ final class WebServer {
             out.append(meta)
         }
         out.sort { ($0["ts"] as? String ?? "") > ($1["ts"] as? String ?? "") }
-        // Sorted keys, or the same list comes out in another order and its tag never matches.
+        // Sorted keys, or the same list comes out in another order and its tag never matches. The
+        // meta is passed through raw, not re-encoded as `OutboxFile` (FleetViewClient): the rows
+        // are written by `fleetview-send`, a Python script outside this repo, so an entry with an
+        // extra key must still reach the phone byte-identically — the ETag above is over these
+        // bytes. `OutboxFile` is the shape the app decodes them with (unknown keys ignored).
         let data = (try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys])) ?? Data("[]".utf8)
         WebAudit.shared.finish(scope, status: "200 OK", bytes: data.count, query: query)
         // Asked every 4 s and almost never different: the browser keeps it and gets a 304.
@@ -1031,7 +1151,8 @@ final class WebServer {
         }
     }
 
-    /// One directory as JSON: directories first, then files, each with what the row shows.
+    /// One directory as JSON: directories first, then files, each with what the row shows. Encoded
+    /// with the shared wire type (`BrowseListing`, FleetViewClient).
     ///
     /// Capped, because a project contains `node_modules` and a phone does not want ninety thousand
     /// rows — and the cap is reported rather than silently applied, so a short list can be trusted
@@ -1052,15 +1173,12 @@ final class WebServer {
         // Two passes rather than one sort: Swift's sort is not stable, and a `dir` comparison alone
         // would shuffle the name order inside each half.
         let ordered = rows.filter(\.dir) + rows.filter { !$0.dir }
-        let payload: [String: Any] = [
-            "path": dir.path,
-            "root": root.path,
-            "parent": dir.path == root.path ? "" : dir.deletingLastPathComponent().path,
-            "truncated": all.count > capped.count,
-            "entries": ordered.map { ["name": $0.name, "dir": $0.dir, "size": $0.size, "mtime": $0.mtime] },
-        ]
-        return ((try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8),
-                all.count, all.count > capped.count)
+        let payload = BrowseListing(
+            path: dir.path, root: root.path,
+            parent: dir.path == root.path ? "" : dir.deletingLastPathComponent().path,
+            truncated: all.count > capped.count,
+            entries: ordered.map { BrowseEntry(name: $0.name, dir: $0.dir, size: $0.size, mtime: $0.mtime) })
+        return (FleetWire.encode(payload), all.count, all.count > capped.count)
     }
 
     /// GET /read?path=<file> — the bytes of one file inside a project.
@@ -1153,30 +1271,32 @@ final class WebServer {
                             _ query: [String: String], _ scope: WebAudit.Scope) {
         projectRoots(conn) { [weak self] roots in
             guard let self else { return }
-            func answer(_ status: String, _ payload: [String: Any], facts: [String: AuditValue] = [:]) {
-                let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
+            // Typed wire replies (`SaveReply`/`ErrorReply`, FleetViewClient) so the phone and the
+            // page decode the same shape.
+            func answer(_ status: String, _ payload: some Encodable, facts: [String: AuditValue] = [:]) {
+                let data = FleetWire.encode(payload)
                 WebAudit.shared.finish(scope, status: status, bytes: data.count, query: query,
                                        facts: facts)
                 self.send(conn, status: status, type: "application/json", body: data,
                           setCookie: scope.setCookie)
             }
             guard head?.method.uppercased() == "POST" else {
-                answer("405 Method Not Allowed", ["error": "POST only"]); return
+                answer("405 Method Not Allowed", ErrorReply(error: "POST only")); return
             }
             guard let raw = query["path"], let target = Self.confine(raw, roots: roots) else {
-                answer("403 Forbidden", ["error": "that path is not inside a project"]); return
+                answer("403 Forbidden", ErrorReply(error: "that path is not inside a project")); return
             }
             let url = target.url
             guard Self.editable.contains(url.pathExtension.lowercased()) else {
-                answer("403 Forbidden", ["error": "only markdown files can be edited here"]); return
+                answer("403 Forbidden", ErrorReply(error: "only markdown files can be edited here")); return
             }
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue,
                   let current = try? Data(contentsOf: url) else {
-                answer("404 Not Found", ["error": "no such file"]); return
+                answer("404 Not Found", ErrorReply(error: "no such file")); return
             }
             guard String(data: body, encoding: .utf8) != nil else {
-                answer("400 Bad Request", ["error": "not UTF-8 text"]); return
+                answer("400 Bad Request", ErrorReply(error: "not UTF-8 text")); return
             }
             let was = AuditDigest.sha256(data: current), now = AuditDigest.sha256(data: body)
             let forced = query["force"] == "1"
@@ -1188,7 +1308,7 @@ final class WebServer {
                                             "file.base": query["base"].map { .string($0) },
                                             "forced": .bool(forced)])
             if !forced, query["base"] != was {
-                answer("409 Conflict", ["error": "changed", "version": was], facts: facts); return
+                answer("409 Conflict", SaveReply(version: was, error: "changed"), facts: facts); return
             }
             // The desktop file window's save: checked against `base` again at the moment of writing,
             // written beside the project rather than in it, swapped in with the file's mode, ACL and
@@ -1198,12 +1318,12 @@ final class WebServer {
             switch FileSave.save(body, to: url.path, base: forced ? nil : was, force: forced, allowInPlace: false) {
             case .saved:
                 FV.log("save: \(body.count) bytes → \(url.path)")
-                answer("200 OK", ["version": now, "bytes": body.count], facts: facts)
+                answer("200 OK", SaveReply(version: now, bytes: body.count), facts: facts)
             case .conflict(let current):
-                answer("409 Conflict", ["error": "changed", "version": current ?? was], facts: facts)
+                answer("409 Conflict", SaveReply(version: current ?? was, error: "changed"), facts: facts)
             case .failed(let why):
                 FV.log("save failed: \(url.path): \(why)")
-                answer("500 Internal Server Error", ["error": "could not write it"], facts: facts)
+                answer("500 Internal Server Error", ErrorReply(error: "could not write it"), facts: facts)
             }
         }
     }

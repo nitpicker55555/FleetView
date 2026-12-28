@@ -17,6 +17,9 @@ final class StreamHub {
     private var lastTag: String?
     private var lastStatus: [String: String] = [:]
     private var transcripts: [String: String] = [:]   // card id → transcript path, from the last tick
+    private var lastOutbox: DirStamp?                  // the file outbox (`/files`), from the baseline tick
+    private var lastPMInbox: FileStamp?                // the PM's inbox.jsonl, from the baseline tick
+    private var baselined = false
     private var ticking = false
 
     private final class Client {
@@ -33,6 +36,20 @@ final class StreamHub {
             guard let path, let a = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
             return FileStamp(size: (a[.size] as? NSNumber)?.uint64Value ?? 0,
                              mtime: (a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)
+        }
+    }
+
+    /// A directory's stamp: its mtime plus how many entries it holds, so a replaced file (same count)
+    /// still counts as a change. The outbox is write-once (`fleetview-send` adds `<id>.<ext>` beside
+    /// `<id>.json`), so the directory's own mtime moves on every handover.
+    private struct DirStamp: Equatable {
+        let mtime: TimeInterval
+        let count: Int
+        static func of(_ dir: URL) -> DirStamp? {
+            guard let a = try? FileManager.default.attributesOfItem(atPath: dir.path) else { return nil }
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+            return DirStamp(mtime: (a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0,
+                            count: names.count)
         }
     }
 
@@ -89,7 +106,7 @@ final class StreamHub {
         timer?.cancel(); timer = nil
         // A client that comes back later is told the state afresh; old baselines would ring for
         // every change made while nobody was listening.
-        lastTag = nil; lastStatus = [:]
+        lastTag = nil; lastStatus = [:]; lastOutbox = nil; lastPMInbox = nil; baselined = false
     }
 
     private struct Card: Sendable {
@@ -101,19 +118,21 @@ final class StreamHub {
         ticking = true
         DispatchQueue.main.async { [weak self] in
             guard let self, let app = self.app else { self?.queue.async { self?.ticking = false }; return }
-            let (tag, cards): (String, [Card]) = MainActor.assumeIsolated {
+            // The ntfy setting rides along on the same main-actor read: it is an AppState
+            // property, and reading it off the actor would need another hop.
+            let (tag, cards, ntfy): (String, [Card], NtfySetting) = MainActor.assumeIsolated {
                 let pmId = app.pm.terminalId
                 let cards = app.terminals.map { t in
                     Card(id: t.id.uuidString, status: t.status.rawValue, name: t.name, prompt: t.lastPrompt,
                          transcript: t.transcriptPath, pm: t.id == pmId || app.pm.isWorker(t.id))
                 }
-                return (app.webState().etag, cards)
+                return (app.webState().etag, cards, app.ntfy)
             }
-            self.queue.async { self.ring(tag: tag, cards: cards) }
+            self.queue.async { self.ring(tag: tag, cards: cards, ntfy: ntfy) }
         }
     }
 
-    private func ring(tag: String, cards: [Card]) {
+    private func ring(tag: String, cards: [Card], ntfy: NtfySetting) {
         defer { ticking = false }
         if tag != lastTag {
             let first = lastTag == nil
@@ -124,12 +143,39 @@ final class StreamHub {
         for card in cards {
             status[card.id] = card.status
             if let attn = StreamEvent.attention(from: lastStatus[card.id], to: card.status) {
+                let prompt = String(card.prompt.prefix(200))
                 broadcast(StreamEvent(t: .attn, id: card.id, attn: attn, name: card.name,
-                                      prompt: String(card.prompt.prefix(200)), pm: card.pm ? true : nil))
+                                      prompt: prompt, pm: card.pm ? true : nil))
+                // The same event to ntfy, when the Mac is set up for it (AppState.ntfy, the `/ntfy`
+                // route): this is the attn path, so it fires headless — no client needs to be
+                // connected for the phone's ntfy app to see it. `Ntfy.post` is fire-and-forget on
+                // its own queue with a short timeout, so a dead ntfy server cannot hold this tick.
+                if ntfy.isOn {
+                    Ntfy.post(ntfy,
+                              title: "FleetView · \(card.name)",
+                              message: "\(attn.rawValue): \(prompt)",
+                              priority: attn == .needsYou ? "high" : (attn == .exited ? "low" : "default"),
+                              tags: "bell")
+                }
             }
         }
         lastStatus = status
         transcripts = Dictionary(cards.compactMap { c in c.transcript.map { (c.id, $0) } }) { a, _ in a }
+
+        // The outbox (`/files`) and the PM's inbox, on the same tick: both are what the phone's Files
+        // and PM tabs poll, and both change rarely — a stat each, not a read. The first tick only
+        // sets the baseline (a client that connected mid-stream is not told about every file that
+        // ever landed), the same rule as the state tag's first sight.
+        if !baselined {
+            lastOutbox = DirStamp.of(FV.outboxDir)
+            lastPMInbox = FileStamp.of(PMPaths.inbox.path)
+            baselined = true
+        } else {
+            let outbox = DirStamp.of(FV.outboxDir)
+            if outbox != lastOutbox { lastOutbox = outbox; broadcast(StreamEvent(t: .files)) }
+            let inbox = FileStamp.of(PMPaths.inbox.path)
+            if inbox != lastPMInbox { lastPMInbox = inbox; broadcast(StreamEvent(t: .pm)) }
+        }
 
         for client in clients.values where !client.subs.isEmpty {
             for id in client.subs {
@@ -146,4 +192,5 @@ final class StreamHub {
     private func broadcast(_ event: StreamEvent) {
         for c in clients.values { c.ws.send(json: event) }
     }
+
 }

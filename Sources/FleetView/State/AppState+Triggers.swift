@@ -1,4 +1,5 @@
 import FleetViewAudit
+import FleetViewClient
 import Foundation
 
 /// What will make each terminal act on its own later — and taking it away again (see AgentTrigger).
@@ -259,49 +260,47 @@ struct TriggersSpec: Sendable {
     let transcript: String?
 
     /// Times go out as seconds from now, as the rest of the page's do: the phone's clock is its own.
+    /// Encoded with the shared wire type (`TriggerList`, in FleetViewClient) — the same keys, the
+    /// same presence rules, so the page reads it exactly as the dict-shaped answer it replaced.
     func respond(now: Date = Date()) -> Data {
         let history = transcript.map { TriggerHistory.read(path: $0) }
         func ago(_ d: Date?) -> Int { d.map { max(0, Int(now.timeIntervalSince($0))) } ?? -1 }
         func until(_ d: Date?) -> Int { d.map { max(0, Int($0.timeIntervalSince(now))) } ?? -1 }
-        let rows: [[String: Any]] = items.map { t in
+        let rows: [TriggerItem] = items.map { t in
             let d = history?.detail(for: t) ?? TriggerHistory.Detail()
-            var r: [String: Any] = [
-                "key": t.key, "kind": t.kind.rawValue, "id": t.id,
-                "text": d.prompt ?? TriggerHistory.unclipped(t.text),
-                "cancelling": cancelling.contains(t.key),
-                "wakeup": d.wakeup,
-                "fires": d.fires,
-                "lastFire": ago(d.lastFire),
-                "created": ago(d.created),
-                "expires": until(d.expires),
-                "next": until(TriggerHistory.nextFire(t, d, after: now)),
-                "lag": Int(d.lag),
-            ]
-            if let s = t.schedule { r["schedule"] = s }
-            if let s = t.schedule, let shape = CronExpr.shape(s, recurring: t.recurring) {
-                r["shape"] = Self.json(shape)
-            }
-            if let v = t.recurring { r["recurring"] = v }
-            if let v = d.reason { r["reason"] = v }
-            if let v = t.taskType { r["type"] = v }
-            if let v = t.status { r["status"] = v }
-            if let v = t.command { r["command"] = v }
-            if let v = t.interval { r["interval"] = v }
-            if let v = t.path { r["path"] = v }
-            return r
+            return TriggerItem(
+                key: t.key, kind: t.kind.rawValue, id: t.id,
+                text: d.prompt ?? TriggerHistory.unclipped(t.text),
+                cancelling: cancelling.contains(t.key),
+                wakeup: d.wakeup,
+                fires: d.fires,
+                lastFire: ago(d.lastFire),
+                created: ago(d.created),
+                expires: until(d.expires),
+                next: until(TriggerHistory.nextFire(t, d, after: now)),
+                lag: Int(d.lag),
+                schedule: t.schedule,
+                shape: t.schedule.flatMap { CronExpr.shape($0, recurring: t.recurring) }.map(Self.wireShape),
+                recurring: t.recurring,
+                reason: d.reason,
+                type: t.taskType,
+                status: t.status,
+                command: t.command,
+                interval: t.interval,
+                path: t.path)
         }
-        let body: [String: Any] = ["name": name, "agent": agent, "agentRunning": agentRunning,
-                                   "reported": ago(reportedAt), "items": rows]
-        return (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
+        return FleetWire.encode(TriggerList(name: name, agent: agent, agentRunning: agentRunning,
+                                            reported: ago(reportedAt), items: rows))
     }
 
-    private static func json(_ s: CronExpr.Shape) -> [String: Any] {
+    /// The transcript's shape of a schedule, as the wire type carries it.
+    private static func wireShape(_ s: CronExpr.Shape) -> TriggerShape {
         switch s {
-        case .everyMinutes(let n):         return ["k": "every", "n": n]
-        case .hourly(let m):               return ["k": "hourly", "m": m]
-        case .daily(let h, let m):         return ["k": "daily", "h": h, "m": m]
-        case .weekdays(let h, let m):      return ["k": "weekdays", "h": h, "m": m]
-        case .once(let mo, let d, let h, let m): return ["k": "once", "mo": mo, "d": d, "h": h, "m": m]
+        case .everyMinutes(let n):              return .every(n)
+        case .hourly(let m):                    return .hourly(m)
+        case .daily(let h, let m):              return .daily(h: h, m: m)
+        case .weekdays(let h, let m):           return .weekdays(h: h, m: m)
+        case .once(let mo, let d, let h, let m): return .once(mo: mo, d: d, h: h, m: m)
         }
     }
 }

@@ -88,6 +88,21 @@ final class AppState: ObservableObject {
     /// default, off from the gear menu. Stored only when off.
     @Published private(set) var autoHideTerminals: Bool = true
 
+    /// The optional ntfy hook for attention events (StreamHub's attn path): when a topic is set,
+    /// every `attn` the hub broadcasts is also POSTed to it, so the phone's ntfy app shows
+    /// "needs you" / "finished" without APNs. Off by default — it sends card names and prompts to
+    /// a third party — and persisted as the Optional `ntfy` field in state.json: absent or null
+    /// means off, which is also what every state.json written before this field existed decodes to.
+    @Published var ntfy: NtfySetting = .init()
+
+    /// Set the ntfy hook from the `/ntfy` route (POST with `{"topic":…,"server":…}` in the JSON
+    /// body, `{"off":"1"}` to clear) and persist it — a setting changed over the wire must survive
+    /// a relaunch like any other.
+    func setNtfy(_ new: NtfySetting) {
+        ntfy = new
+        save()
+    }
+
     /// Point size for terminal windows. One size for the fleet rather than one per window: cards are
     /// opened and closed constantly, so a size that lived on the window would have to be re-chosen
     /// every time — "how big is terminal text on this Mac" is a preference, not a property of a
@@ -766,6 +781,10 @@ final class AppState: ObservableObject {
         var recentProjects: [RecentProject]?
         var sidebarHidden: Bool?
         var autoHideTerminals: Bool?
+        /// Optional by rule: a new non-optional field here would fail the whole decode against
+        /// every state.json already on disk and wipe the board (see the note above). Absent or
+        /// null means the ntfy hook is off.
+        var ntfy: NtfySetting?
 
         /// Every field decoded on its own, and a field that will not decode is dropped rather than
         /// taken as a corrupt file.
@@ -800,6 +819,7 @@ final class AppState: ObservableObject {
             recentProjects = get(.recentProjects, [RecentProject].self)
             sidebarHidden = get(.sidebarHidden, Bool.self)
             autoHideTerminals = get(.autoHideTerminals, Bool.self)
+            ntfy = get(.ntfy, NtfySetting.self)
         }
 
         init(projects: [Project], terminals: [TerminalSession], clusters: [Cluster],
@@ -808,7 +828,8 @@ final class AppState: ObservableObject {
              showOnlyMarked: Bool?, closeTerminalsOnQuit: Bool?, collapsedProjects: [UUID]?,
              terminalFontSize: Double?, terminalArchive: [TerminalArchive]?,
              showRecentStrip: Bool?, terminalNumbers: [String: Int]?,
-             recentProjects: [RecentProject]?, sidebarHidden: Bool?, autoHideTerminals: Bool?) {
+             recentProjects: [RecentProject]?, sidebarHidden: Bool?, autoHideTerminals: Bool?,
+             ntfy: NtfySetting? = nil) {
             self.projects = projects; self.terminals = terminals; self.clusters = clusters
             self.selectedProjectId = selectedProjectId; self.sidebarWidth = sidebarWidth
             self.notes = notes; self.tasksCollapsed = tasksCollapsed
@@ -820,6 +841,7 @@ final class AppState: ObservableObject {
             self.recentProjects = recentProjects
             self.sidebarHidden = sidebarHidden
             self.autoHideTerminals = autoHideTerminals
+            self.ntfy = ntfy
         }
 
         /// This with the soft fields blanked: what is left is what a crash must not lose. Soft is
@@ -903,6 +925,8 @@ final class AppState: ObservableObject {
         terminalNumbers = p.terminalNumbers ?? [:]
         recentProjects = p.recentProjects ?? []
         sidebarHidden = p.sidebarHidden ?? false
+        // Absent (every state.json written before this field) decodes to off.
+        ntfy = p.ntfy ?? .init()
         // Clamped on the way in as well as on the way out: state.json is a file on disk that people
         // do edit, and a 400pt terminal is a window with one character in it.
         if let s = p.terminalFontSize {
@@ -1008,7 +1032,10 @@ final class AppState: ObservableObject {
                           terminalNumbers: terminalNumbers.isEmpty ? nil : terminalNumbers,
                           recentProjects: recentProjects.isEmpty ? nil : recentProjects,
                           sidebarHidden: sidebarHidden ? true : nil,
-                          autoHideTerminals: autoHideTerminals ? nil : false)
+                          autoHideTerminals: autoHideTerminals ? nil : false,
+                          // Stored only when on: an off hook is the absence of the field, which
+                          // is what older builds decode as well.
+                          ntfy: ntfy.isOn ? ntfy : nil)
         if p == savedState {
             softSaveWork?.cancel()
             softSaveWork = nil
@@ -2769,7 +2796,12 @@ final class AppState: ObservableObject {
     var webDashboardURL: String? { webDashboardAddresses.first?.url }
 
     /// Route a web request to (httpStatus, contentType, body). Called on the main actor by WebServer.
-    func webResponse(path: String, query: [String: String]) -> (String, String, Data) {
+    /// `method` is the request's HTTP method ("GET" when unknown); the routes that mutate only on
+    /// POST read it (see `/ntfy`). `bodyParams` carries the POST JSON body's own keys, apart from
+    /// the query — `/ntfy` mutates from those alone, so a key in the query string can never
+    /// change the hook.
+    func webResponse(path: String, query: [String: String], method: String = "GET",
+                     bodyParams: [String: String]? = nil) -> (String, String, Data) {
         if path == "/manager" || path.hasPrefix("/manager/") { return pm.webResponse(path: path, query: query) }
         switch path {
         case "/", "/index.html":
@@ -2944,17 +2976,17 @@ final class AppState: ObservableObject {
                 return ("400 Bad Request", "application/json", Data(#"{"error":"bad id"}"#.utf8))
             }
             let now = Date()
-            let rows: [[String: Any]] = archived(inProject: pid).map { row in
-                [
-                    "id": row.id.uuidString, "name": row.name, "agent": row.agentKind.label,
-                    "prompt": row.lastPrompt, "tokens": row.newTokens, "cwd": row.cwd,
+            // Typed wire rows (`ArchiveRow`, FleetViewClient) so the phone decodes the same shape
+            // the page does.
+            let rows: [ArchiveRow] = archived(inProject: pid).map { row in
+                ArchiveRow(
+                    id: row.id.uuidString, name: row.name, agent: row.agentKind.label,
+                    prompt: row.lastPrompt, tokens: row.newTokens, cwd: row.cwd,
                     // Elapsed seconds rather than dates, as /state does: the phone's clock is its own.
-                    "removed": max(0, Int(now.timeIntervalSince(row.removedAt))),
-                    "active": row.lastActivity.map { max(0, Int(now.timeIntervalSince($0))) } ?? -1,
-                ]
+                    removed: max(0, Int(now.timeIntervalSince(row.removedAt))),
+                    active: row.lastActivity.map { max(0, Int(now.timeIntervalSince($0))) } ?? -1)
             }
-            return ("200 OK", "application/json",
-                    (try? JSONSerialization.data(withJSONObject: rows)) ?? Data("[]".utf8))
+            return ("200 OK", "application/json", FleetWire.encode(rows))
         case "/archive/restore":
             // Back onto the board with its conversation resumed — what dragging a row out of the
             // desktop drawer does (restoreConversation finds the row by its transcript).
@@ -2966,8 +2998,9 @@ final class AppState: ObservableObject {
                 ? CodexTree.sessionId(fromRollout: path)
                 : ((path as NSString).lastPathComponent as NSString).deletingPathExtension)
             let (status, body) = restoreConversation(path: path, sid: sid)
-            return (status, "application/json",
-                    (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8))
+            // `RestoreReply` on the wire (FleetViewClient); the body is built as a dict internally,
+            // so it is converted at the edge.
+            return (status, "application/json", FleetWire.encode(RestoreReply(jsonObject: body)))
         case "/favicon.ico":
             // Answer once instead of 404-ing forever: browsers ask unprompted and keep retrying.
             return ("204 No Content", "image/x-icon", Data())
@@ -2979,8 +3012,17 @@ final class AppState: ObservableObject {
         case "/restore":
             // `project-manager restore <session-id>` (see restoreConversation).
             let (status, body) = restoreConversation(query["sid"] ?? "")
-            return (status, "application/json",
-                    (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8))
+            return (status, "application/json", FleetWire.encode(RestoreReply(jsonObject: body)))
+        case "/ntfy":
+            // The ntfy hook (see `AppState.ntfy`): a POST whose JSON body carries `topic`/`server`
+            // sets it, `{"off":"1"}` clears it, and any other request — including a POST whose
+            // keys are all in the query string, which a cross-site
+            // `<form method=post action="http://mac:8080/ntfy?topic=…&server=https://evil">`
+            // produces — only reports what it is. Body-only because a query-carried key must
+            // never repoint the hook: the hub would then POST card names and prompts to that
+            // server. Answered with `NtfyState` (FleetViewClient).
+            if let next = NtfyRoute.mutation(method: method, body: bodyParams ?? [:]) { setNtfy(next) }
+            return ("200 OK", "application/json", FleetWire.encode(NtfyState(ok: true, ntfy: ntfy)))
         case "/geo":
             // The page's location report — a fix, a refusal, or "insecure context". WebAudit logs it
             // only for a 2xx, and this route did not exist: every report since July came back 404

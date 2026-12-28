@@ -1,91 +1,10 @@
+import FleetViewClient
 import Foundation
 
-/// One normalized message in the web conversation view. Both Claude and Codex transcripts are
-/// parsed into this shape so the page renders a single, simple format.
-/// One before/after pair from an edit tool — the web view renders it as a diff.
-struct ConvEdit: Codable {
-    let old: String
-    let new: String
-}
-
-/// An image in a transcript line: the line's position and which image of that line it is, counted
-/// the way `Conversation.imageBlocks` counts them.
-struct ConvImage: Codable {
-    let at: Double
-    let n: Int
-    let mime: String?
-}
-
-struct ConvMsg: Codable {
-    let role: String        // "user" | "assistant" | "tool" | "system"
-    let kind: String        // "text" | "thinking" | "tool"
-    var text: String        // message text, or a one-line tool summary
-    var tool: String?       // tool name (kind == "tool")
-    var cat: String?        // terminal | edit | read | search | web | task | other
-    var detail: String?     // tool input detail (when there's nothing better to show)
-    var output: String?     // tool result (truncated)
-    var ok: Bool?           // tool succeeded
-    var ts: String?         // ISO timestamp
-    var sub: Bool           // from a subagent / sidechain
-    var file: String? = nil       // file an edit touched
-    var edits: [ConvEdit]? = nil  // Edit / MultiEdit / Write → rendered as a diff
-    var patch: String? = nil      // Codex apply_patch → already a patch, just colourised
-    var pending: Bool = false     // tool call with no result yet → still running, or awaiting approval
-    var queued: Bool = false      // typed mid-turn: a queued_command in the transcript, or else prompt history
-    /// Where the message sits in the conversation: the byte offset of the transcript line it came
-    /// from, plus a fraction for the second and later message of one line (see `Conversation.build`).
-    /// Positions only grow as the file does, so the page can keep a message that slid out of the
-    /// polled window and ask for the ones before its oldest (`before=`) without overlap or a gap.
-    var at: Double? = nil
-    /// Images the message carries — pasted into a prompt, or in a tool's result (a screenshot, an
-    /// image file read). Only where they are; the page fetches each from `/conversation/image`, so
-    /// the 3 s poll does not carry megabytes of base64.
-    var images: [ConvImage]? = nil
-    var trigger: String? = nil    // kind == "compact": "auto" or "manual", when the transcript says
-    var tokens: Int? = nil        // kind == "compact": how full the context was when it ran
-    /// A tool call sent without its input and output (`slim=1`): the page fetches them when the card
-    /// is opened. `stat` is the +added/−removed its collapsed card shows for an edit or a patch.
-    var lazy: Bool? = nil
-    var stat: [Int]? = nil
-}
-
-/// One tappable choice parsed off the agent's on-screen prompt (e.g. "1. Yes"), so a permission
-/// request can be answered from the web with a button instead of guessing a digit.
-struct ConvOption: Codable {
-    let n: String
-    let label: String
-}
-
-/// Session-level facts shown around the conversation: which model, what permission mode, how full
-/// the context window is, and what (if anything) the agent is blocked on.
-struct ConvInfo: Codable {
-    var model: String? = nil
-    var permissionMode: String? = nil
-    var contextTokens: Int = 0
-    var contextWindow: Int = 0
-    var status: String? = nil          // terminal status, so the composer can offer Stop while working
-    var shared: Int = 0                // terminals sharing this session (>1 ⇒ same chat by design)
-    var branches: Int = 0              // branch points in the session tree (abandoned attempts)
-    var session: String? = nil         // session id, so it's clear WHICH conversation this is
-    var shell: Bool = false            // no agent conversation — show the pane's scrollback instead
-    var pendingTool: String? = nil     // tool the agent is running or waiting on approval for
-    var pendingText: String? = nil
-    var question: String? = nil        // the prompt line shown on screen
-    var options: [ConvOption] = []     // choices parsed off the screen
-    /// Whether anything comes before the first message — what the page asks for with `before=`.
-    /// nil from an older FleetView, which has no paging.
-    var more: Bool? = nil
-    /// Where the next poll should start (`after=`): the first message here that can still change.
-    var anchor: Double? = nil
-    /// The page's anchor was not in the window: this is a fresh start, not more of what it has.
-    var reset: Bool? = nil
-}
-
-struct ConvResult: Codable {
-    var messages: [ConvMsg]
-    var info: ConvInfo
-}
-
+/// The `/conversation` wire types (`ConvMsg` and the rest) live in `FleetViewClient`, shared
+/// with the iPhone app; the server encodes with them, so the two cannot drift. What stays here
+/// is the parsing: reading a transcript and a screen into them.
+///
 /// What `GET /conversation` needs from app state, taken on the main actor (`AppState
 /// .conversationSpec`). Everything after that — the transcript, the screen, the encoding — is done
 /// off it by `respond`: an open web chat asks every 3 s, and parsing a long session's tail on the
@@ -121,8 +40,7 @@ struct ConversationSpec: Sendable {
         if prompts {
             let session = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
             let list = ConversationPages.prompts(path: path, ownPrompt: ownPrompt)
-            struct Out: Codable { let prompts: [ConvPrompt]; let session: String }
-            return (try? Self.encoder.encode(Out(prompts: list, session: session))) ?? Data(#"{"prompts":[]}"#.utf8)
+            return (try? Self.encoder.encode(ConvPrompts(prompts: list, session: session))) ?? Data(#"{"prompts":[]}"#.utf8)
         }
         if let before {
             var page = ConversationPages.page(path: path, before: before, limit: limit, cwd: cwd,
@@ -1197,3 +1115,4 @@ enum Conversation {
         s.count <= n ? s : String(s.prefix(n)) + "…"
     }
 }
+

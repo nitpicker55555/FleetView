@@ -129,6 +129,58 @@ public struct HTTPRequestHead: Equatable, Sendable {
     }
 }
 
+/// A POST body as query-shaped params, for the routes that accept one (`/type`, `/key`, `/action`;
+/// `/ntfy` reads the body's keys alone — see `bodyParams`).
+///
+/// The app sends mutations as `POST` with a JSON body instead of a GET with the payload in the
+/// query string — a prompt is text that lands in every log the URL passes through. The server
+/// merges the body's keys into the query params it already parses, so the handlers stay one shape.
+/// **The body wins over the query** when both name a key: POST is the more deliberate channel, and
+/// today's GET-only callers (the web page, the CLI) send no body, so nothing existing changes.
+///
+/// JSON scalars only: strings as they are, `true`/`false` as `"1"`/`"0"` (what the handlers compare
+/// against), whole numbers without a decimal point, other numbers as their shortest round trip.
+/// Anything nested is skipped rather than stringified — none of these routes read one.
+public enum WebBodyParams {
+    /// The body as params. nil when the body is empty, not UTF-8, or not a JSON object — then the
+    /// query stands as it is, exactly as a GET behaves.
+    public static func params(_ body: Data) -> [String: String]? {
+        guard !body.isEmpty, String(data: body, encoding: .utf8) != nil else { return nil }
+        guard let obj = try? JSONSerialization.jsonObject(with: body) else { return nil }
+        guard let dict = obj as? [String: Any] else { return nil }
+        var out: [String: String] = [:]
+        for (k, v) in dict {
+            if let s = v as? String { out[k] = s }
+            else if let n = v as? NSNumber {
+                // JSONSerialization bridges both bools and numbers to NSNumber, and NSNumber casts
+                // to Bool either way — so tell them apart by type ID, not by a cast.
+                if CFGetTypeID(n) == CFBooleanGetTypeID() {
+                    out[k] = (n == kCFBooleanTrue) ? "1" : "0"
+                } else if let i = v as? Int, Double(i) == n.doubleValue {
+                    out[k] = String(i)
+                } else {
+                    out[k] = n.doubleValue.description
+                }
+            }
+        }
+        return out
+    }
+
+    /// `query` with the body's keys merged in; the body wins. An unusable body changes nothing.
+    public static func merged(query: [String: String], body: Data) -> [String: String] {
+        guard let fromBody = params(body) else { return query }
+        return query.merging(fromBody) { _, body in body }
+    }
+
+    /// The body's keys as their own param set, without the query's — the view for a route whose
+    /// keys only count when they arrive in the body (`/ntfy`'s `topic`/`server`/`off`: a cross-site
+    /// HTML form POST controls the query string of its action URL, so those keys must not be
+    /// honored from there). Empty when there is no usable body, which is exactly a GET.
+    public static func bodyParams(_ body: Data) -> [String: String] {
+        params(body) ?? [:]
+    }
+}
+
 /// Which endpoints are worth a log line each, and which are only worth counting.
 ///
 /// The dashboard polls `/state` every 1.5s and `/conversation` every 3s. A phone left open for half

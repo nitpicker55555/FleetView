@@ -41,6 +41,15 @@ let package = Package(
             dependencies: ["FleetViewClient"],
             path: "Sources/FleetViewAuth"
         ),
+        // The PTY bridge behind `/term` (Sources/FleetView/Remote/TermBridge.swift), in its own
+        // target so the test executable can drive it against a SCRATCH tmux socket — the file lives
+        // in Remote/ but is excluded from the app target and compiled here instead. macOS-only in
+        // practice (PTYs are Darwin), never built for iOS.
+        .target(
+            name: "FleetViewTerm",
+            path: "Sources/FleetView/Remote",
+            sources: ["TermBridge.swift"]
+        ),
         .executableTarget(
             name: "FleetView",
             dependencies: [
@@ -49,8 +58,10 @@ let package = Package(
                 "FleetViewAuth",
                 "FleetViewClient",
                 "FleetViewFiles",
+                "FleetViewTerm",
             ],
-            path: "Sources/FleetView"
+            path: "Sources/FleetView",
+            exclude: ["Remote/TermBridge.swift"]
         ),
         // Run with `swift run FleetViewAuditTests`.
         //
@@ -60,7 +71,8 @@ let package = Package(
         // which keeps the tests runnable here and one edit away from real XCTest later.
         .executableTarget(
             name: "FleetViewAuditTests",
-            dependencies: ["FleetViewAudit", "FleetViewAuth", "FleetViewClient", "FleetViewFiles"],
+            dependencies: ["FleetViewAudit", "FleetViewAuth", "FleetViewClient", "FleetViewFiles",
+                           "FleetViewTerm"],
             path: "Tests/FleetViewAuditTests"
         ),
     ]
