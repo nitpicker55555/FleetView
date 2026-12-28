@@ -54,6 +54,10 @@ final class ChatStore {
     /// A prompt an Escape cut off, offered back once (the Mac took it out of the agent's composer
     /// and `/state` carries it as the card's `cut`).
     private(set) var dismissedCut: String?
+    /// A plain shell has no conversation (`info.shell`): the chat shows its scrollback from
+    /// `/capture` instead, the web page's `shellview` does the same.
+    private(set) var scrollback: String?
+    private var loadingScrollback = false
 
     /// True while a view is showing this card; the poll runs and the stream subscribes only then.
     private(set) var active = false
@@ -118,10 +122,13 @@ final class ChatStore {
                 etag = tag
                 merge(r)
                 loadError = nil
+                if info?.shell == true { await loadScrollback() }
                 return true
             case .prompts:
                 return true
             case .notModified:
+                // A shell's scrollback changes without the conversation's ETag moving.
+                if info?.shell == true { await loadScrollback() }
                 return true
             }
         } catch APIClient.Failure.unauthorized {
@@ -156,6 +163,7 @@ final class ChatStore {
         let msgs = r.messages
         info = r.info
         anchor = r.info.anchor
+        if r.info.shell != true { scrollback = nil }
         if r.info.reset == true { messages = [] }
         let src = r.info.session ?? ""
         if src != session {
@@ -221,6 +229,20 @@ final class ChatStore {
             } catch {
                 if active { loadError = String(describing: error) }
             }
+        }
+    }
+
+    /// The card's screen and scrollback as text (`GET /capture`) — what the chat shows for a
+    /// plain shell, which has no transcript. Refreshed on every poll answer, since a shell's
+    /// output does not move the conversation's ETag.
+    private func loadScrollback() async {
+        guard active, !loadingScrollback, let api = board.api(), let uuid else { return }
+        loadingScrollback = true
+        defer { loadingScrollback = false }
+        do {
+            scrollback = try await api.capture(id: uuid, lines: 1500)
+        } catch {
+            if active { loadError = String(describing: error) }
         }
     }
 

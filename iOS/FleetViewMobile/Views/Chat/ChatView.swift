@@ -28,12 +28,25 @@ struct ChatView: View {
             infoHeader
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    topSentinel
-                    ForEach(Array(chat.messages.enumerated()), id: \.offset) { _, m in
-                        MessageRow(chat: chat, msg: m)
-                    }
-                    ForEach(chat.outgoing) { o in
-                        OutgoingRow(chat: chat, o: o)
+                    if chat.shell {
+                        // A plain shell has no conversation: its scrollback (`/capture`), as the
+                        // web page's shellview shows it.
+                        if let sb = chat.scrollback, !sb.isEmpty {
+                            Text(sb)
+                                .font(.footnote.monospaced())
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            Text("Nothing on screen yet.").font(.caption2).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        topSentinel
+                        ForEach(Array(chat.messages.enumerated()), id: \.offset) { _, m in
+                            MessageRow(chat: chat, msg: m)
+                        }
+                        ForEach(chat.outgoing) { o in
+                            OutgoingRow(chat: chat, o: o)
+                        }
                     }
                     bottomSentinel
                 }
