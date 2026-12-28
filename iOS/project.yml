@@ -7,9 +7,8 @@ name: FleetViewMobile
 
 settings:
   base:
-    # Placeholder until the real bundle id is chosen — change it here only; everything derives
-    # from it.
-    BUNDLE_ID_PREFIX: dev.fleetview.placeholder
+    # The bundle id's prefix — change it here only; everything derives from it.
+    BUNDLE_ID_PREFIX: com.yunfeizhao.fleetview
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "6.0"
@@ -19,7 +18,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
 
 options:
-  bundleIdPrefix: dev.fleetview.placeholder
+  bundleIdPrefix: com.yunfeizhao.fleetview
   deploymentTarget:
     iOS: "18.0"
   createIntermediateGroups: true
