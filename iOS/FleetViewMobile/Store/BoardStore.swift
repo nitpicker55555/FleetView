@@ -59,6 +59,14 @@ final class BoardStore {
     var pmThreads: [PMThread] = []
     /// Tells the Mac list when the connection learned something worth keeping.
     var onMacChanged: ((PairedMac) -> Void)?
+    /// Projects folded to their header on this phone — the web page keeps the same set in the
+    /// browser's localStorage (`fv_folded`); per device, like there.
+    var foldedProjects: Set<String> {
+        didSet { UserDefaults.standard.set(Array(foldedProjects), forKey: Self.foldedKey(machineId)) }
+    }
+    /// Set while one of this board's project headers is being dragged; the drop delegate reads it
+    /// so a drop of anything but our own headers cannot reorder the board.
+    var draggingProjectId: String?
 
     init(mac: PairedMac) {
         self.mac = mac
@@ -85,6 +93,7 @@ final class BoardStore {
             receivedAt = cached.at
             fromCache = true
         }
+        foldedProjects = Set(UserDefaults.standard.stringArray(forKey: Self.foldedKey(machineId)) ?? [])
         statusTask = Task { [weak self, connection] in
             for await status in connection.statusUpdates {
                 self?.apply(status)       // the task inherits the main actor
@@ -155,6 +164,33 @@ final class BoardStore {
     func reconnect() {
         guard link != .unpaired else { return }
         Task { await connection.reconnect() }
+    }
+
+    /// `GET /new?projectId=` — start a card in that project (the web page's plus button). The board
+    /// is refetched before the id is returned, so the new card is on it when the UI opens it.
+    /// nil when the Mac could not be reached or started nothing.
+    func newTerminal(projectId: UUID) async -> String? {
+        guard let api = api() else { return nil }
+        guard let reply = try? await api.newTerminal(projectId: projectId), !reply.id.isEmpty else { return nil }
+        if let result = try? await api.state(etag: etag) { take(result) }
+        return reply.id
+    }
+
+    private static func foldedKey(_ machineId: String) -> String { "fv_folded_\(machineId)" }
+
+    /// Fold a project to its header, or unfold it (the header's chevron).
+    func toggleFold(_ projectId: String) {
+        if foldedProjects.contains(projectId) { foldedProjects.remove(projectId) }
+        else { foldedProjects.insert(projectId) }
+    }
+
+    /// `GET /project/move` — a project's header was dropped onto another: reorder the board. The
+    /// order is the Mac's (saved there), so every client follows; the board is refetched before
+    /// this returns so the sections are already in their new order.
+    func moveProject(id: String, onto: String) async {
+        guard let api = api(), let a = UUID(uuidString: id), let b = UUID(uuidString: onto), a != b else { return }
+        _ = try? await api.moveProject(id: a, onto: b)
+        if let result = try? await api.state(etag: etag) { take(result) }
     }
 
     /// Background: let go of the Mac. iOS would freeze the poll anyway, and a socket the phone no

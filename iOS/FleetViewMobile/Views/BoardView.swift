@@ -1,7 +1,9 @@
 import FleetViewClient
 import SwiftUI
 
-/// The board: the cards that need you first, the PM, then every project's cards.
+/// The board: the recent strip, the running card pinned on top (Settings' option), the cards that
+/// need you, the PM, then every project's cards — each project's header has a drag grip to reorder
+/// it (like the Mac's) and a chevron to fold it.
 struct BoardView: View {
     @Environment(Fleet.self) private var fleet
     let board: BoardStore
@@ -13,6 +15,8 @@ struct BoardView: View {
     @State private var archiveProject: WebSnapshot.Proj?
     /// Card row swipe: remove archives server-side (`/action?do=remove`).
     @State private var confirmArchive: WebSnapshot.Term?
+    /// The project a new terminal is being started in (`/new`), for the header's spinner.
+    @State private var creatingProject: String?
 
     var body: some View {
         NavigationStack {
@@ -105,7 +109,32 @@ struct BoardView: View {
         let cards = snap.terminals.filter { $0.id != pmId }
         let needs = cards.filter { $0.status == "needsYou" }
         let byProject = Dictionary(grouping: cards, by: \.projectId)
+        // Every project but the PM's, even one with no cards yet — its header's + starts one.
+        let projects = snap.projects.filter { $0.id != snap.pm?.projectId }
+        let recent = Self.recentCards(snap.terminals)
         List {
+            // The Mac's recent strip: every card that has been active, most recent first.
+            if !recent.isEmpty {
+                Section("Recent") {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(recent) { t in
+                                Button { selectedId = t.id } label: {
+                                    RecentChip(term: t, project: snap.projects.first { $0.id == t.projectId }?.name)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+            // The Settings option: the most recently started running card, on top of all of them.
+            if fleet.pinRunningCard, let running = Self.latestRunning(snap.terminals) {
+                Section("Running now") {
+                    row(running, project: snap.projects.first { $0.id == running.projectId }?.name)
+                }
+            }
             if !needs.isEmpty {
                 Section("Needs you") {
                     ForEach(needs) { t in row(t, project: snap.projects.first { $0.id == t.projectId }?.name) }
@@ -114,11 +143,32 @@ struct BoardView: View {
             if let pm = snap.terminals.first(where: { $0.id == pmId }) {
                 Section { row(pm, project: "Project manager") }
             }
-            ForEach(snap.projects.filter { p in byProject[p.id] != nil && p.id != snap.pm?.projectId }) { project in
+            ForEach(projects) { project in
+                let folded = board.foldedProjects.contains(project.id)
                 Section {
-                    ForEach(Self.ordered(byProject[project.id] ?? [])) { row($0, project: nil) }
+                    if !folded {
+                        ForEach(Self.ordered(byProject[project.id] ?? [])) { row($0, project: nil) }
+                    }
                 } header: {
                     HStack {
+                        // The drag grip, like the Mac's: drag it onto another project to reorder.
+                        Image(systemName: "line.3.horizontal")
+                            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            .frame(width: 18, height: 24)
+                            .contentShape(Rectangle())
+                            .onDrag {
+                                board.draggingProjectId = project.id
+                                return NSItemProvider(object: project.id as NSString)
+                            }
+                            .accessibilityLabel("Reorder \(project.name)")
+                        // Fold the project to its header, unfold it again — the web's chevron.
+                        Button { board.toggleFold(project.id) } label: {
+                            Image(systemName: folded ? "chevron.right" : "chevron.down")
+                                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .frame(width: 18)
+                        .accessibilityLabel(folded ? "Expand \(project.name)" : "Fold \(project.name)")
                         Text(project.name)
                         Spacer()
                         let running = (byProject[project.id] ?? []).filter { $0.status == "working" }.count
@@ -130,15 +180,37 @@ struct BoardView: View {
                             }
                             .buttonStyle(.plain)
                         }
+                        // Start a card in this project from the phone — the web page's plus button.
+                        Button { createTerminal(in: project) } label: {
+                            if creatingProject == project.id { ProgressView().controlSize(.mini) }
+                            else { Image(systemName: "plus").font(.caption.weight(.semibold)) }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(creatingProject != nil)
+                        .accessibilityLabel("New terminal in \(project.name)")
                     }
+                    .onDrop(of: [.text], delegate: ProjectReorderDrop(board: board, target: project.id))
                 }
+                // The whole section is the drop target, not just its header — on the Mac the same:
+                // a section is as tall as the cards it holds, and its header the smallest part of it.
+                .onDrop(of: [.text], delegate: ProjectReorderDrop(board: board, target: project.id))
             }
-            if cards.isEmpty {
+            if cards.isEmpty, projects.isEmpty {
                 ContentUnavailableView("No cards", systemImage: "rectangle.stack",
                                        description: Text("Cards started on the Mac show up here."))
             }
         }
         .listStyle(.insetGrouped)
+    }
+
+    /// `GET /new?projectId=` on the Mac: start a card in this project, then open it.
+    private func createTerminal(in project: WebSnapshot.Proj) {
+        guard let pid = UUID(uuidString: project.id), creatingProject == nil else { return }
+        creatingProject = project.id
+        Task {
+            defer { creatingProject = nil }
+            if let id = await board.newTerminal(projectId: pid) { selectedId = id }
+        }
     }
 
     private func row(_ t: WebSnapshot.Term, project: String?) -> some View {
@@ -151,6 +223,28 @@ struct BoardView: View {
     }
 
     private struct CardSheet: Identifiable { let id: String }
+
+    /// The most recently started card that is running — the one pinned on top when the Settings
+    /// option is on. `running` is seconds into the current run at snapshot time, so the smallest
+    /// is the newest.
+    static func latestRunning(_ terms: [WebSnapshot.Term]) -> WebSnapshot.Term? {
+        terms.filter { $0.status == "working" && $0.running >= 0 }.min { $0.running < $1.running }
+    }
+
+    /// Every card that has been active, most recent first — the Mac's recent strip. A card working
+    /// or needing you is active right now (0); otherwise the smallest of its idle/finished clocks.
+    static func recentCards(_ terms: [WebSnapshot.Term]) -> [WebSnapshot.Term] {
+        terms.filter { Self.lastActive($0) != nil }
+            .sorted { a, b in
+                let (x, y) = (Self.lastActive(a)!, Self.lastActive(b)!)
+                return x == y ? a.id < b.id : x < y
+            }
+    }
+
+    static func lastActive(_ t: WebSnapshot.Term) -> Int? {
+        if t.status == "working" || t.status == "needsYou" { return 0 }
+        return [t.idle, t.finished].filter { $0 >= 0 }.min()
+    }
 
     /// Live cards before dead ones; otherwise the Mac's order, which is the board's.
     static func ordered(_ cards: [WebSnapshot.Term]) -> [WebSnapshot.Term] {
@@ -166,6 +260,54 @@ struct BoardView: View {
             let ra = rank(a.element.status), rb = rank(b.element.status)
             return ra != rb ? ra < rb : a.offset < b.offset
         }.map(\.element)
+    }
+}
+
+/// Drag a project's header onto another's to reorder the board (`/project/move` on the Mac, so
+/// every client follows). Only our own drags count — the dragged id is set when the drag starts —
+/// and the move happens once, on release: reordering live on every hover would oscillate as the
+/// two sections swap under the pointer.
+struct ProjectReorderDrop: DropDelegate {
+    let board: BoardStore
+    let target: String
+
+    func validateDrop(info: DropInfo) -> Bool {
+        MainActor.assumeIsolated { board.draggingProjectId != nil }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+
+    func performDrop(info: DropInfo) -> Bool {
+        MainActor.assumeIsolated {
+            defer { board.draggingProjectId = nil }
+            guard let dragged = board.draggingProjectId, dragged != target else { return false }
+            Task { await board.moveProject(id: dragged, onto: target) }
+            return true
+        }
+    }
+}
+
+/// One card in the Recent strip: name, status dot, prompt, project — a compact chip that opens
+/// the card, scrolling horizontally like the Mac's strip.
+struct RecentChip: View {
+    let term: WebSnapshot.Term
+    let project: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                StatusDot(status: term.status)
+                Text(term.name).font(.subheadline.weight(.medium)).lineLimit(1)
+            }
+            if !term.prompt.isEmpty {
+                Text(term.prompt).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+            }
+            if let project { Text(project).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+        }
+        .padding(8)
+        .frame(width: 150, alignment: .leading)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .contentShape(Rectangle())
     }
 }
 
