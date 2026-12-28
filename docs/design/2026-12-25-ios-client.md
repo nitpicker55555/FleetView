@@ -320,8 +320,9 @@ Each phase ends with something usable and verified; nothing in the web page is r
   end against a server built from this tree — see the note on the Metal toolchain below.
 
 **Build note.** With Xcode 27.3 selected, `swift build` of the app target needs Xcode's Metal
-toolchain (SwiftTerm ships a `.metal` shader) — `xcodebuild -downloadComponent MetalToolchain`, after
-`sudo xcodebuild -runFirstLaunch`. Without it the build fails at SwiftTerm even on an untouched tree.
+toolchain (SwiftTerm ships a `.metal` shader) — `xcodebuild -downloadComponent MetalToolchain` (no
+sudo needed; it fails with "Failed fetching catalog" inside a network sandbox). Without it the build
+fails at SwiftTerm even on an untouched tree. Installed on 2026-12-25; the full tree now builds.
 
 ## Verification
 

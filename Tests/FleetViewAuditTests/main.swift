@@ -332,6 +332,11 @@ let suites: [(String, [Test])] = [
         ("close carries its code", WebSocketTests.testCloseCarriesItsCode),
         ("what the server must refuse", WebSocketTests.testWhatTheServerMustRefuse),
     ]),
+
+    suite("Stream — /stream's messages", StreamEventTests.self, [
+        ("which status changes ring", StreamEventTests.testWhichChangesRing),
+        ("events round-trip and leave out what they do not carry", StreamEventTests.testEventsRoundTripAndLeaveOutWhatTheyDoNotCarry),
+    ]),
 ]
 
 exit(TestRunner.run(suites))

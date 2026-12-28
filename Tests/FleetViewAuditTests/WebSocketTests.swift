@@ -78,3 +78,28 @@ final class WebSocketTests: XCTestCase {
         }
     }
 }
+
+/// `/stream`'s messages and the rule for which status changes ring a notification.
+final class StreamEventTests: XCTestCase {
+    func testWhichChangesRing() {
+        XCTAssertEqual(StreamEvent.attention(from: "working", to: "needsYou"), .needsYou)
+        XCTAssertEqual(StreamEvent.attention(from: "idle", to: "needsYou"), .needsYou)
+        XCTAssertEqual(StreamEvent.attention(from: "working", to: "idle"), .finished)
+        XCTAssertEqual(StreamEvent.attention(from: "idle", to: "exited"), .exited)
+        // Not news: no change, the first sight of a card, a card starting work, a shell going idle.
+        XCTAssertNil(StreamEvent.attention(from: "idle", to: "idle"))
+        XCTAssertNil(StreamEvent.attention(from: nil, to: "needsYou"))
+        XCTAssertNil(StreamEvent.attention(from: "idle", to: "working"))
+        XCTAssertNil(StreamEvent.attention(from: "shell", to: "idle"))
+    }
+
+    func testEventsRoundTripAndLeaveOutWhatTheyDoNotCarry() throws {
+        let e = StreamEvent(t: .attn, id: "t1", attn: .finished, name: "one", prompt: "fix it")
+        let data = try JSONEncoder().encode(e)
+        XCTAssertEqual(try JSONDecoder().decode(StreamEvent.self, from: data), e)
+        let keys = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        XCTAssertEqual(Set(keys.keys), ["t", "id", "attn", "name", "prompt"])
+        let sub = try JSONDecoder().decode(StreamCommand.self, from: Data(#"{"t":"sub","ids":["a","b"]}"#.utf8))
+        XCTAssertEqual(sub, .subscribe(["a", "b"]))
+    }
+}

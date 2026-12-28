@@ -166,7 +166,10 @@ final class ConnectionTests: XCTestCase {
         let rounds: [FakeNet]
         init(_ rounds: [FakeNet]) { self.rounds = rounds }
         func probe(_ r: Route) async throws -> PingReply {
-            lock.lock(); let net = rounds[min(count / 3, rounds.count - 1)]; count += 1; lock.unlock()
+            let net = lock.withLock { () -> FakeNet in
+                defer { count += 1 }
+                return rounds[min(count / 3, rounds.count - 1)]
+            }
             return try await net.probe(r)
         }
     }

@@ -175,7 +175,8 @@ final class WebAudit: @unchecked Sendable {
     /// download was, a command's exit code — and goes into the record as is.
     func finish(_ scope: Scope, status: String, bytes: Int, query: [String: String],
                 facts: [String: AuditValue] = [:]) {
-        let ok = status.hasPrefix("2")
+        // 101: a WebSocket upgrade (`/stream`) was accepted, not refused.
+        let ok = status.hasPrefix("2") || status.hasPrefix("101")
         let duration = Int(Date().timeIntervalSince(scope.startedAt) * 1_000_000_000)
 
         guard ok else {

@@ -49,7 +49,11 @@ final class WebServer {
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "fun.puzhen.fleetview.web")
     private(set) var port: Int = 0
-    weak var app: AppState?
+    weak var app: AppState? {
+        didSet { let a = app; queue.async { self.hub.app = a } }
+    }
+    /// `/stream`'s clients (the iPhone app's doorbell). Touched only on `queue`.
+    private lazy var hub = StreamHub(queue: queue)
 
     /// The devices paired with this FleetView and the pairing code on offer (docs/design/
     /// 2026-12-25-ios-client.md). Thread-safe; read here on the server's queue and by the desktop's
@@ -95,6 +99,12 @@ final class WebServer {
             listen(on: p + 1, ownPort: false, tries: 0)
             return
         }
+        // Announced on the LAN as `_fleetview._tcp`, with the machine id, so the iPhone app finds its
+        // Mac again by Bonjour after DHCP has moved its address. Being found is not being trusted:
+        // pairing still needs the code.
+        l.service = NWListener.Service(name: nil, type: "_fleetview._tcp", domain: nil,
+                                       txtRecord: NWTXTRecord(["id": MachineIdentity.fixed.id,
+                                                               "api": String(FleetAPI.version)]))
         l.newConnectionHandler = { [weak self] conn in
             guard let self else { conn.cancel(); return }
             conn.start(queue: self.queue)
@@ -172,6 +182,7 @@ final class WebServer {
                                           device: device.map { ($0.id, $0.name) })
 
         if path == "/ping" { handlePing(conn, client.ip, params, scope); return }  // never the main actor
+        if path == "/stream" { handleStream(conn, request, scope); return }                // a WebSocket
         if path == "/pair" || path.hasPrefix("/pair/") || path == "/devices" || path.hasPrefix("/devices/") {
             handlePairing(conn, request, body, params, client.ip, scope); return           // no app state
         }
@@ -263,6 +274,31 @@ final class WebServer {
         let body = (try? JSONSerialization.data(withJSONObject: reply)) ?? Data("{}".utf8)
         WebAudit.shared.finish(scope, status: "200 OK", bytes: body.count, query: query)
         send(conn, status: "200 OK", type: "application/json", body: body, setCookie: scope.setCookie)
+    }
+
+    // MARK: - The doorbell (the iPhone app)
+
+    /// `GET /stream` with `Upgrade: websocket`: hand the connection from HTTP to `StreamHub`.
+    /// The request was read by HTTPConnection, which noted how to keep the connection for the next
+    /// request; taking that note back is what stops it from reading HTTP off a WebSocket.
+    private func handleStream(_ conn: NWConnection, _ head: HTTPRequestHead?, _ scope: WebAudit.Scope) {
+        guard let head, let key = head.headers["sec-websocket-key"], WebSocketCodec.isUpgrade(head.headers) else {
+            WebAudit.shared.finish(scope, status: "426 Upgrade Required", bytes: 0, query: head?.query ?? [:])
+            send(conn, status: "426 Upgrade Required", type: "text/plain", body: Data("WebSocket only".utf8))
+            return
+        }
+        let leftover = HTTPReply.take(conn)?.leftover ?? Data()
+        WebAudit.shared.finish(scope, status: "101 Switching Protocols", bytes: 0, query: head.query)
+        let machine = WebSnapshot.Machine.current(port: port)
+        conn.send(content: WebSocketCodec.handshakeResponse(key: key), completion: .contentProcessed { [weak self] error in
+            guard let self else { conn.cancel(); return }
+            guard error == nil else { conn.cancel(); return }
+            self.queue.async {
+                let ws = WebSocketConnection(conn: conn, queue: self.queue)
+                self.hub.add(ws, machine: machine)
+                ws.start(leftover: leftover)
+            }
+        })
     }
 
     // MARK: - Pairing (the iPhone app)
