@@ -323,6 +323,15 @@ let suites: [(String, [Test])] = [
         ("a pairing refusal says why and how many tries are left", APIClientTests.testAPairingRefusalSaysWhyAndHowManyTriesAreLeft),
     ]),
 
+    suite("WebSocket — RFC 6455 framing for /stream and /term", WebSocketTests.self, [
+        ("the accept key matches the RFC", WebSocketTests.testAcceptKeyMatchesTheRFC),
+        ("upgrade headers are recognised", WebSocketTests.testUpgradeHeadersAreRecognised),
+        ("the RFC's example frames", WebSocketTests.testRFCExampleFrames),
+        ("every length encoding, and bytes one at a time", WebSocketTests.testLengthsAcrossTheirEncodingsAndBytesArrivingOneAtATime),
+        ("control frames interleave with fragments", WebSocketTests.testControlFramesInterleaveWithFragments),
+        ("close carries its code", WebSocketTests.testCloseCarriesItsCode),
+        ("what the server must refuse", WebSocketTests.testWhatTheServerMustRefuse),
+    ]),
 ]
 
 exit(TestRunner.run(suites))
