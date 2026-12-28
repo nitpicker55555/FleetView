@@ -234,6 +234,25 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(req.timeoutInterval, 30)
     }
 
+    func testNewTerminalAsksForACardInTheProjectAndDecodesItsId() throws {
+        StubProtocol.replies["/new"] = .init(status: 200, headers: [:],
+                                            body: Data(#"{"id":"01234567-89AB-CDEF-0123-456789ABCDEF"}"#.utf8))
+        let api = self.api!
+        let pid = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!
+        let reply = try blocking { try await api.newTerminal(projectId: pid) }
+        XCTAssertEqual(reply, NewTerminalReply(id: "01234567-89AB-CDEF-0123-456789ABCDEF"))
+        XCTAssertEqual(query(of: StubProtocol.seen.last!), ["projectId": pid.uuidString])
+    }
+
+    func testProjectMoveSendsBothIds() throws {
+        StubProtocol.replies["/project/move"] = .init(status: 200, headers: [:], body: Data(#"{"ok":true}"#.utf8))
+        let api = self.api!
+        let a = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!
+        let b = UUID(uuidString: "01234567-89AB-CDEF-0123-456789ABCDEF")!
+        XCTAssertEqual(try blocking { try await api.moveProject(id: a, onto: b) }, OkReply(ok: true))
+        XCTAssertEqual(query(of: StubProtocol.seen.last!), ["id": a.uuidString, "onto": b.uuidString])
+    }
+
     func testWithBaseSharesTheETagMemory() {
         let other = api.with(base: URL(string: "http://100.101.7.23:8080/")!)
         XCTAssertTrue(other.etags === api.etags)

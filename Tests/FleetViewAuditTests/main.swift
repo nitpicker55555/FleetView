@@ -328,6 +328,8 @@ let suites: [(String, [Test])] = [
         ("/key and /action post bodies", APIClientTests.testKeyAndActionPostBodies),
         ("/upload posts raw bytes", APIClientTests.testUploadPostsRawBytes),
         ("/capture and /rewind shapes", APIClientTests.testCaptureAndRewind),
+        ("/new asks for a card in the project and decodes its id", APIClientTests.testNewTerminalAsksForACardInTheProjectAndDecodesItsId),
+        ("/project/move sends both ids", APIClientTests.testProjectMoveSendsBothIds),
         ("with(base:) shares the ETag memory", APIClientTests.testWithBaseSharesTheETagMemory),
     ]),
 

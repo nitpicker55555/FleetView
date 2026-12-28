@@ -41,6 +41,12 @@ public struct RewindReply: Codable, Sendable, Equatable {
     public init(ok: Bool, error: String? = nil) { self.ok = ok; self.error = error }
 }
 
+/// `GET /new`'s answer: the new card's id (`""` when none was started).
+public struct NewTerminalReply: Codable, Sendable, Equatable {
+    public let id: String
+    public init(id: String) { self.id = id }
+}
+
 /// Typed calls to one FleetView, over one route at a time.
 ///
 /// Carries the device token on every request (`Authorization: Bearer`); the server accepts and
@@ -216,6 +222,20 @@ public struct APIClient: Sendable {
         if let name { body["name"] = name }
         for (k, v) in extra { body[k] = v }
         return try decode(OkReply.self, try await send(try postJSON("action", body: body)).0)
+    }
+
+    /// `GET /new?projectId=` — start a new card (terminal) in a project, the web page's plus button.
+    /// The answer carries the new card's id, so the caller can open it straight away.
+    public func newTerminal(projectId: UUID) async throws -> NewTerminalReply {
+        let q = [URLQueryItem(name: "projectId", value: projectId.uuidString)]
+        return try decode(NewTerminalReply.self, try await send(request("new", query: q)).0)
+    }
+
+    /// `GET /project/move?id=&onto=` — drag-to-reorder the board's projects (the Mac's own drag does
+    /// the same in place). The order is the Mac's state, so every client's board follows.
+    public func moveProject(id: UUID, onto: UUID) async throws -> OkReply {
+        let q = [URLQueryItem(name: "id", value: id.uuidString), URLQueryItem(name: "onto", value: onto.uuidString)]
+        return try decode(OkReply.self, try await send(request("project/move", query: q)).0)
     }
 
     /// `POST /upload?name=` — raw bytes in, the path they landed at out. Phone photos run to a few
