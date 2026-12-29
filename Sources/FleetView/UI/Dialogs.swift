@@ -1,5 +1,7 @@
-import SwiftUI
 import AppKit
+import FleetViewAuth
+import FleetViewClient
+import SwiftUI
 
 /// A centred dialog over the window. One at a time; `AppState.dialog` says which.
 ///
@@ -17,6 +19,9 @@ enum AppDialog: Identifiable, Equatable {
     case shareSettings
     /// The seed colour the palette is generated from (FleetView → 配色…).
     case theme
+    /// A one-time pairing code for the iPhone app, and the devices already paired (reached from
+    /// the web-link dialog).
+    case pairDevice
 
     var id: String {
         switch self {
@@ -24,6 +29,7 @@ enum AppDialog: Identifiable, Equatable {
         case .closeAll:       return "closeAll"
         case .shareSettings:  return "shareSettings"
         case .theme:          return "theme"
+        case .pairDevice:     return "pairDevice"
         }
     }
 }
@@ -49,6 +55,8 @@ struct DialogHost: View {
                         ShareSettingsDialog()
                     case .theme:
                         ThemeDialog()
+                    case .pairDevice:
+                        PairDeviceDialog()
                     }
                 }
                 .background(Theme.surfaceContainerHigh)
@@ -163,6 +171,14 @@ struct WebLinkDialog: View {
                     .font(.fvBodySmall).foregroundColor(Theme.onSurfaceVariant)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if terminalId == nil {
+                Button { state.dialog = .pairDevice } label: {
+                    Label(L(.pairOpen), systemImage: "lock.iphone").font(.fvLabel).foregroundColor(Theme.primary)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 14)
+            }
         }
         .padding(.horizontal, 24).padding(.top, 20).padding(.bottom, 22)
         .frame(width: 404)
@@ -193,6 +209,149 @@ struct WebLinkDialog: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain).help(help)
+    }
+}
+
+/// "配对 iPhone App": a one-time code for the FleetView iPhone app, as a QR code and as text, and
+/// the devices already paired, each revocable.
+///
+/// The code is the registry's (`WebServer.devices`), the same one `project-manager pair` puts on
+/// offer, so pairing works the same from here and from an SSH session to a headless Mac. Closing
+/// the dialog withdraws the code: one left on offer after the screen showing it is gone is only a
+/// code someone else might still guess.
+struct PairDeviceDialog: View {
+    @EnvironmentObject var state: AppState
+
+    @State private var offer: DeviceRegistry.Offer?
+    @State private var qr: NSImage?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "lock.iphone").font(.system(size: 16)).foregroundColor(Theme.accent)
+                Text(L(.pairTitle)).font(.fvTitleMedium).foregroundColor(Theme.onSurface)
+                Spacer()
+                Button { state.dialog = nil } label: {
+                    Image(systemName: "xmark").font(.system(size: 13, weight: .medium))
+                        .foregroundColor(Theme.onSurfaceVariant).frame(width: 32, height: 32).contentShape(Circle())
+                }
+                .buttonStyle(.plain).help(L(.closeEsc))
+            }
+            Text(L(.pairBody))
+                .font(.fvBodySmall).foregroundColor(Theme.onSurfaceVariant)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 4).padding(.bottom, 14)
+
+            // Once a second: the countdown, a code used up by a phone a moment ago, a device that
+            // just appeared in the list. The registry is a locked read; nothing here touches AppState.
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let live = state.web.devices.currentOffer
+                VStack(alignment: .leading, spacing: 0) {
+                    if let offer, live == offer {
+                        if let qr {
+                            Image(nsImage: qr).interpolation(.none).resizable()
+                                .frame(width: 168, height: 168)
+                                .padding(10).background(Color.white)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                .frame(maxWidth: .infinity)
+                                .padding(.bottom, 10)
+                        }
+                        Text(PairingCode.display(offer.code))
+                            .font(.system(size: 22, weight: .semibold, design: .monospaced))
+                            .foregroundColor(Theme.onSurface).textSelection(.enabled)
+                            .frame(maxWidth: .infinity)
+                        Text(L(.pairExpiresIn(Self.countdown(offer.expires.timeIntervalSince(context.date)))))
+                            .font(.fvLabelSmall).foregroundColor(Theme.onSurfaceVariant)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 4)
+                    } else {
+                        Text(L(.pairNoCode))
+                            .font(.fvBodySmall).foregroundColor(Theme.onSurfaceVariant)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button { showNewCode() } label: {
+                            Text(L(.pairNewCode)).font(.fvLabel).foregroundColor(Theme.onPrimary)
+                                .padding(.horizontal, 16).frame(height: 36)
+                                .background(Theme.primary).clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 10)
+                    }
+                    devices(now: context.date)
+                }
+            }
+
+            Label(L(.pairNotYetRequired), systemImage: "info.circle")
+                .font(.fvLabelSmall).foregroundColor(Theme.onSurfaceVariant)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 14)
+        }
+        .padding(.horizontal, 24).padding(.top, 20).padding(.bottom, 22)
+        .frame(width: 404)
+        .onAppear { showNewCode() }
+        .onDisappear { state.web.devices.cancelOffer() }
+    }
+
+    @ViewBuilder
+    private func devices(now: Date) -> some View {
+        let rows = state.web.devices.devices.sorted { $0.created > $1.created }
+        Text(L(.pairDevices)).font(.fvLabel).foregroundColor(Theme.onSurface)
+            .padding(.top, 18).padding(.bottom, 6)
+        if rows.isEmpty {
+            Text(L(.pairNoDevices)).font(.fvBodySmall).foregroundColor(Theme.onSurfaceVariant)
+        }
+        ForEach(rows, id: \.id) { device in
+            HStack(spacing: 8) {
+                Image(systemName: "iphone").font(.system(size: 13))
+                    .foregroundColor(device.revoked == nil ? Theme.onSurfaceVariant : Theme.outline)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(device.name).font(.fvBodySmall)
+                        .foregroundColor(device.revoked == nil ? Theme.onSurface : Theme.onSurfaceVariant)
+                        .strikethrough(device.revoked != nil)
+                    Text(subtitle(device, now: now)).font(.fvLabelSmall).foregroundColor(Theme.onSurfaceVariant)
+                }
+                Spacer()
+                if device.revoked == nil {
+                    Button { state.web.devices.revoke(id: device.id) } label: {
+                        Text(L(.pairRevoke)).font(.fvLabel).foregroundColor(Theme.error)
+                            .padding(.horizontal, 10).frame(height: 28).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 3)
+        }
+    }
+
+    private func subtitle(_ d: DeviceRegistry.Device, now: Date) -> String {
+        let parts = [d.model.isEmpty ? nil : d.model,
+                     d.revoked.map { L(.pairRevoked(Self.relative($0, now))) }
+                        ?? d.lastSeen.map { L(.pairSeen(Self.relative($0, now))) }]
+        return parts.compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func showNewCode() {
+        let made = state.web.devices.newOffer()
+        offer = made
+        let link = WebServer.pairingLink(made, machine: .current(port: state.web.port))
+        qr = QRCode.image(for: link.url.absoluteString)
+    }
+
+    private static func countdown(_ seconds: TimeInterval) -> String {
+        let s = max(0, Int(seconds.rounded(.up)))
+        return String(format: "%d:%02d", s / 60, s % 60)
+    }
+
+    private static let relativeFormatter: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.locale = Locale(identifier: Lang.current == .zh ? "zh_CN" : "en_US")
+        f.unitsStyle = .short
+        return f
+    }()
+
+    private static func relative(_ d: Date, _ now: Date) -> String {
+        // "now", not "in 0 seconds", for anything within the last few seconds.
+        now.timeIntervalSince(d) < 5 ? relativeFormatter.localizedString(fromTimeInterval: 0)
+                                     : relativeFormatter.localizedString(for: d, relativeTo: now)
     }
 }
 

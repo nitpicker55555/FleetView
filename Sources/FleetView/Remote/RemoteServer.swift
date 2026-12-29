@@ -55,7 +55,9 @@ final class RemoteServer {
     }
 
     /// Stable tmux session name for a terminal (hex, no dashes — tmux-safe, collision-free).
-    static func sessionName(for id: UUID) -> String {
+    /// `nonisolated` because it is pure and the off-main-actor probe below needs it
+    /// (sessionExists(tmuxPath:id:)).
+    nonisolated static func sessionName(for id: UUID) -> String {
         "fv_" + id.uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     }
 
@@ -119,14 +121,25 @@ final class RemoteServer {
     /// True if the tmux session already exists (⇒ we're re-attaching, so don't re-type `claude`).
     func sessionExists(_ id: UUID) -> Bool {
         guard let tmuxPath else { return false }
+        return Self.sessionExists(tmuxPath: tmuxPath, id: id)
+    }
+
+    /// The same probe as a static, `nonisolated` — so a route can run it off the main actor
+    /// (WebServer.handleTerm does one per attach; a synchronous tmux spawn must not sit on the
+    /// main thread). Capped at `tmuxTimeout` like every other tmux call: a wedged tmux answers
+    /// "no" here instead of hanging the caller.
+    nonisolated static func sessionExists(tmuxPath: String, id: UUID) -> Bool {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: tmuxPath)
-        p.arguments = ["-L", RemoteServer.socket, "has-session", "-t", RemoteServer.sessionName(for: id)]
+        p.arguments = ["-L", RemoteServer.socket, "has-session", "-t", sessionName(for: id)]
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
         guard let waitForExit = try? p.runForExit() else { return false }
+        let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + tmuxTimeout, execute: killer)
         waitForExit()
-        return p.terminationStatus == 0
+        killer.cancel()
+        return p.terminationReason == .exit && p.terminationStatus == 0
     }
 
     /// Start (or reuse) a ttyd serving this terminal's session, and return its LAN URL.

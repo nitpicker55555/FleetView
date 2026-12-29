@@ -1,121 +1,44 @@
 import CryptoKit
 import FleetViewAudit
+import FleetViewAuth
+import FleetViewClient
 import FleetViewFiles
+import FleetViewTerm
 import Foundation
 import IOKit
 import Network
 import SystemConfiguration
 
-/// A live snapshot of the dashboard, serialized to the web page as JSON (`GET /state`).
-struct WebSnapshot: Codable {
-    struct Term: Codable {
-        let id: String
-        let name: String
-        let projectId: String
-        let clusterId: String?
-        let status: String        // raw TermStatus (drives the dot colour)
-        let statusLabel: String   // human label ("running", "needs you", …)
-        let agent: String         // "claude" / "codex" / ""
-        let prompt: String
-        let tokens: Int
-        let canOpen: Bool         // is a live session attachable over the web right now?
-        let done: Bool            // subtask marked done
-        var idle: Int             // seconds since last real interaction, -1 if never
-        var running: Int          // seconds the current run has been going, -1 if it isn't running
-        let lastRun: Int          // seconds the last finished run took, -1 if it has never run
-        var finished: Int         // seconds since a run last ended back at idle, -1 if it is not idle after one
-        let cwd: String
-        let transcript: String?   // agent conversation-history file (Claude/Codex), if a hook reported it
-        let window: String        // its desktop window: "open", "hidden" (agent running unseen), "none"
-        /// How many triggers it has, and how many of them are timed (see AgentTrigger) — the chip.
-        /// Left out when there are none, so a board without any is byte-for-byte what it was.
-        let trig: Int?
-        let trigTimed: Int?
-        /// Started by the PM (its `/new`), for the badge such a card wears. Left out otherwise.
-        let pmw: Bool?
-        /// The prompt an Escape cut off, taken back out of the agent's composer — the web offers it
-        /// to its own composer. Left out otherwise.
-        let cut: String?
+/// The wire types themselves (`WebSnapshot` and the rest of `/state`) live in `FleetViewClient`,
+/// shared with the iPhone app. What only this Mac can answer — who it is — stays here.
+extension WebSnapshot.Machine {
+    /// Asked on every /state, so the parts that cannot change while the app runs (or would need
+    /// a rename to) are read once; the addresses are read each time, as the networks come and go.
+    static func current(port: Int) -> WebSnapshot.Machine {
+        WebSnapshot.Machine(id: MachineIdentity.fixed.id, name: MachineIdentity.fixed.name,
+                            host: MachineIdentity.fixed.host,
+                            lan: Tooling.lanIP(), tailscale: Tooling.tailscaleIP(), port: port)
     }
-    /// The PM card, which the board leaves out and pins on its own. nil when there is none.
-    struct PMInfo: Codable {
-        let id: String
-        let projectId: String
-        let status: String
-    }
-    struct Proj: Codable {
-        let id: String; let name: String; let path: String
-        /// Removed cards that can come back (`/archive`), the project's history; nil when none, so a
-        /// project without any is byte-for-byte what it was, and an older peer's /state still decodes.
-        let history: Int?
-    }
-    struct Clust: Codable { let id: String; let name: String }
-    struct NoteJ: Codable { let id: String; let text: String }   // doubles as the web quick-command list
+}
 
-    let projects: [Proj]
-    var terminals: [Term]
-    let clusters: [Clust]
-    let notes: [NoteJ]
-    let working: Int
-    let needs: Int
-    let remoteOK: Bool            // tmux + ttyd present → terminals are interactive
-    let remoteHint: String        // install hint when they're not
-    let askGeo: Bool              // whether the page should ask the device for its position
-    let fleetTriggers: Int        // triggers FleetView itself runs (the header's ⚡ count)
-    let fleetTriggersRunning: Int
-    /// The appearance the desktop window is drawing right now. The dashboard follows the Mac rather
-    /// than the phone's own dark mode: it is a mirror of that window, and the two disagreeing reads
-    /// as a bug rather than a preference.
-    let dark: Bool
-    /// The seed the desktop's palette is generated from (`#rrggbb`). When it changes the page fetches
-    /// `/theme.css` and lays it over its own variables. Optional so an older peer's /state still
-    /// decodes.
-    let seed: String?
-    /// Which Mac this board is, so a client that paired over one address can find the same board
-    /// over another when that one stops answering. Optional so an older peer's /state still decodes.
-    let machine: Machine?
-    /// The PM (see PMCoordinator). Optional so an older peer's /state still decodes.
-    let pm: PMInfo?
+enum MachineIdentity {
+    /// Thread-safe (a static let), so `/ping` can name the machine off the main actor.
+    static let fixed: (id: String, name: String, host: String?) = {
+        let host = SCDynamicStoreCopyLocalHostName(nil) as String?
+        let name = (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? Host.current().localizedName ?? host ?? "Mac"
+        // The hardware UUID, hashed with the account: stable across reinstalls and renames,
+        // different for a second account's FleetView on the same Mac, and not the raw UUID.
+        let seed = "fleetview:\(platformUUID() ?? host ?? name):\(NSUserName())"
+        let id = SHA256.hash(data: Data(seed.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        return (id, name, host)
+    }()
 
-    /// A phone pairs by scanning the QR, which carries one address — usually the Tailscale one. The
-    /// evening the tailnet is down at home, the same Mac is a room away on the Wi-Fi, but nothing
-    /// told the phone what to look for there (Josie, 2026-11-08). So the board says who it is:
-    /// `id` is the same from every address it is reached on and across relaunches, and tells it
-    /// apart from any other FleetView on the network (another Mac, another account on this one);
-    /// `host` is the Bonjour name, so `<host>.local` finds it on the LAN with no tailnet and after
-    /// DHCP has moved `lan`; `lan` and `tailscale` are the addresses it has right now.
-    struct Machine: Codable {
-        let id: String
-        let name: String          // the Mac's Computer Name, for showing
-        let host: String?         // LocalHostName → `<host>.local`
-        let lan: String?
-        let tailscale: String?
-        let port: Int
-
-        /// Asked on every /state, so the parts that cannot change while the app runs (or would need
-        /// a rename to) are read once; the addresses are read each time, as the networks come and go.
-        static func current(port: Int) -> Machine {
-            Machine(id: fixed.id, name: fixed.name, host: fixed.host,
-                    lan: Tooling.lanIP(), tailscale: Tooling.tailscaleIP(), port: port)
-        }
-
-        private static let fixed: (id: String, name: String, host: String?) = {
-            let host = SCDynamicStoreCopyLocalHostName(nil) as String?
-            let name = (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? Host.current().localizedName ?? host ?? "Mac"
-            // The hardware UUID, hashed with the account: stable across reinstalls and renames,
-            // different for a second account's FleetView on the same Mac, and not the raw UUID.
-            let seed = "fleetview:\(platformUUID() ?? host ?? name):\(NSUserName())"
-            let id = SHA256.hash(data: Data(seed.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
-            return (id, name, host)
-        }()
-
-        private static func platformUUID() -> String? {
-            let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
-            guard service != 0 else { return nil }
-            defer { IOObjectRelease(service) }
-            return IORegistryEntryCreateCFProperty(service, kIOPlatformUUIDKey as CFString, kCFAllocatorDefault, 0)?
-                .takeRetainedValue() as? String
-        }
+    private static func platformUUID() -> String? {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+        return IORegistryEntryCreateCFProperty(service, kIOPlatformUUIDKey as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? String
     }
 }
 
@@ -127,7 +50,20 @@ final class WebServer {
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "fun.puzhen.fleetview.web")
     private(set) var port: Int = 0
-    weak var app: AppState?
+    weak var app: AppState? {
+        didSet { let a = app; queue.async { self.hub.app = a } }
+    }
+    /// `/stream`'s clients (the iPhone app's doorbell). Touched only on `queue`.
+    private lazy var hub = StreamHub(queue: queue)
+
+    /// The devices paired with this FleetView and the pairing code on offer (docs/design/
+    /// 2026-12-25-ios-client.md). Thread-safe; read here on the server's queue and by the desktop's
+    /// pairing dialog on the main thread.
+    let devices: DeviceRegistry = {
+        let registry = DeviceRegistry(file: FV.devicesFile)
+        if let error = registry.lastError { FV.log("devices: \(error)") }
+        return registry
+    }()
 
     /// Listen on `preferredPort`, or the next port that will have us, on all interfaces.
     ///
@@ -164,6 +100,12 @@ final class WebServer {
             listen(on: p + 1, ownPort: false, tries: 0)
             return
         }
+        // Announced on the LAN as `_fleetview._tcp`, with the machine id, so the iPhone app finds its
+        // Mac again by Bonjour after DHCP has moved its address. Being found is not being trusted:
+        // pairing still needs the code.
+        l.service = NWListener.Service(name: nil, type: "_fleetview._tcp", domain: nil,
+                                       txtRecord: NWTXTRecord(["id": MachineIdentity.fixed.id,
+                                                               "api": String(FleetAPI.version)]))
         l.newConnectionHandler = { [weak self] conn in
             guard let self else { conn.cancel(); return }
             conn.start(queue: self.queue)
@@ -229,11 +171,34 @@ final class WebServer {
         let raw = String(data: header, encoding: .utf8) ?? ""
         let request = HTTPRequestHead(raw: raw)
         let path = request?.path ?? "/"
-        let params = request?.query ?? [:]
+        var params = request?.query ?? [:]
+        // The mutation routes also take a POST JSON body whose keys merge into the params — the body
+        // wins when both name a key (WebBodyParams.merged). GET carries no body, so the web page and
+        // the CLI are answered exactly as before; this is what lets the app keep a prompt out of the
+        // URL, where it would land in every log the URL passes through. `/ntfy` is NOT merged: its
+        // topic=/server=/off= are honored from the body only — a cross-site HTML form POST can put
+        // them in the action URL's query string — so the body's own keys travel beside the query
+        // (WebBodyParams.bodyParams) and the handler's rule reads just those (NtfyRoute.mutation).
+        let ntfyBody = path == "/ntfy" ? WebBodyParams.bodyParams(body) : nil
+        if path == "/type" || path == "/key" || path == "/action" {
+            params = WebBodyParams.merged(query: params, body: body)
+        }
         let client = Self.clientAddress(conn)
-        let scope = WebAudit.shared.begin(request: request, ip: client.ip, port: client.port)
+        // A paired device names itself with its token. Phase 1 only attributes: a missing, unknown or
+        // revoked token is still served, exactly as every browser is today. `requireAuth` (phase 2)
+        // refuses here instead — except from loopback, where the hooks, project-manager and
+        // fleetview-send live — once browsers can pair too.
+        let device = DeviceRegistry.bearer(fromHeader: request?.headers["authorization"])
+            .flatMap { devices.authenticate(token: $0) }
+        let scope = WebAudit.shared.begin(request: request, ip: client.ip, port: client.port,
+                                          device: device.map { ($0.id, $0.name) })
 
         if path == "/ping" { handlePing(conn, client.ip, params, scope); return }  // never the main actor
+        if path == "/stream" { handleStream(conn, request, scope); return }                // a WebSocket
+        if path == "/term" { handleTerm(conn, request, params, scope); return }            // a WebSocket → PTY
+        if path == "/pair" || path.hasPrefix("/pair/") || path == "/devices" || path.hasPrefix("/devices/") {
+            handlePairing(conn, request, body, params, client.ip, scope); return           // no app state
+        }
         if path == "/ask" { handleAsk(conn, params, scope); return }   // long-running; off the main thread
         if path == "/pm" { handlePM(conn, params, scope); return }     // runs a script; off it too
         if path == "/type", params["wait"] == "1" { handleTypeAndWait(conn, params, scope); return }
@@ -271,7 +236,8 @@ final class WebServer {
                 // Everything this request provokes — including state changes in handlers that know
                 // nothing about logging — is attributed to this browser, at this address.
                 let (status, type, body) = AuditContext.with(scope.actor, trace: scope.trace) {
-                    app.webResponse(path: path, query: params)
+                    app.webResponse(path: path, query: params, method: request?.method ?? "GET",
+                                    bodyParams: ntfyBody)
                 }
                 WebAudit.shared.finish(scope, status: status, bytes: body.count, query: params)
                 // The page is 390 KB and changes only with a build or the Mac's colours: kept by the
@@ -314,10 +280,220 @@ final class WebServer {
     /// is most of what explains the number.
     private func handlePing(_ conn: NWConnection, _ ip: String, _ query: [String: String],
                             _ scope: WebAudit.Scope) {
-        let body = (try? JSONSerialization.data(withJSONObject: GeoResolver.shared.connection(ip: ip)))
-            ?? Data("{}".utf8)
+        // Named, so a client racing several routes to its Mac can tell it reached that Mac and not
+        // whoever has the address now — a LAN IP moves with DHCP (FleetAPI 1).
+        var reply = GeoResolver.shared.connection(ip: ip)
+        reply["id"] = MachineIdentity.fixed.id
+        reply["api"] = FleetAPI.version
+        let body = (try? JSONSerialization.data(withJSONObject: reply)) ?? Data("{}".utf8)
         WebAudit.shared.finish(scope, status: "200 OK", bytes: body.count, query: query)
         send(conn, status: "200 OK", type: "application/json", body: body, setCookie: scope.setCookie)
+    }
+
+    // MARK: - The doorbell (the iPhone app)
+
+    /// `GET /stream` with `Upgrade: websocket`: hand the connection from HTTP to `StreamHub`.
+    /// The request was read by HTTPConnection, which noted how to keep the connection for the next
+    /// request; taking that note back is what stops it from reading HTTP off a WebSocket.
+    private func handleStream(_ conn: NWConnection, _ head: HTTPRequestHead?, _ scope: WebAudit.Scope) {
+        guard let head, let key = head.headers["sec-websocket-key"], WebSocketCodec.isUpgrade(head.headers) else {
+            WebAudit.shared.finish(scope, status: "426 Upgrade Required", bytes: 0, query: head?.query ?? [:])
+            send(conn, status: "426 Upgrade Required", type: "text/plain", body: Data("WebSocket only".utf8))
+            return
+        }
+        // Cross-site WebSocket hijacking: any website can ask for this upgrade, and without an
+        // Origin check it would get the doorbell. A request carrying an Origin must be
+        // same-origin with the Host it asked for; one without Origin (the app, curl, the CLI)
+        // is allowed. Refused before any handshake bytes go out.
+        guard WebSocketCodec.checkOrigin(head.headers["origin"], host: head.headers["host"]) else {
+            WebAudit.shared.finish(scope, status: "403 Forbidden", bytes: 0, query: head.query,
+                                   facts: ["ws.origin": .string(head.headers["origin"] ?? "")])
+            send(conn, status: "403 Forbidden", type: "text/plain",
+                 body: Data("cross-origin WebSocket refused".utf8))
+            return
+        }
+        let leftover = HTTPReply.take(conn)?.leftover ?? Data()
+        WebAudit.shared.finish(scope, status: "101 Switching Protocols", bytes: 0, query: head.query)
+        let machine = WebSnapshot.Machine.current(port: port)
+        conn.send(content: WebSocketCodec.handshakeResponse(key: key), completion: .contentProcessed { [weak self] error in
+            guard let self else { conn.cancel(); return }
+            guard error == nil else { conn.cancel(); return }
+            self.queue.async {
+                let ws = WebSocketConnection(conn: conn, queue: self.queue)
+                self.hub.add(ws, machine: machine)
+                ws.start(leftover: leftover)
+            }
+        })
+    }
+
+    /// `GET /term?id=&cols=&rows=&takeover=1` with `Upgrade: websocket` — the card's terminal as a
+    /// PTY bridge (TermBridge): binary frames are raw PTY bytes in both directions, text frames are
+    /// control JSON (`{"t":"resize","cols":N,"rows":N}` → TIOCSWINSZ). The attach runs
+    /// `tmux -L fleetview -u attach -f ignore-size -t fv_<id>` — the phone watches the desktop-sized
+    /// screen — unless `takeover=1`, which drops the flag so the phone sets the size. Closing the
+    /// socket kills only this attach client, never the tmux session (see TermBridge).
+    private func handleTerm(_ conn: NWConnection, _ head: HTTPRequestHead?, _ query: [String: String],
+                            _ scope: WebAudit.Scope) {
+        func refuse(_ status: String, _ body: Data, facts: [String: AuditValue] = [:]) {
+            WebAudit.shared.finish(scope, status: status, bytes: body.count, query: query, facts: facts)
+            send(conn, status: status, type: "application/json", body: body, setCookie: scope.setCookie)
+        }
+        guard let head, let key = head.headers["sec-websocket-key"], WebSocketCodec.isUpgrade(head.headers) else {
+            refuse("426 Upgrade Required", Data("WebSocket only".utf8)); return
+        }
+        // Same Origin rule as /stream: a page on any other origin must not be able to drive a
+        // terminal through ws://<mac>:8080/term?id=…. No Origin (the app, curl, the CLI) stays allowed.
+        guard WebSocketCodec.checkOrigin(head.headers["origin"], host: head.headers["host"]) else {
+            refuse("403 Forbidden", Data(#"{"error":"cross-origin WebSocket refused"}"#.utf8),
+                   facts: ["ws.origin": .string(head.headers["origin"] ?? "")]); return
+        }
+        guard let s = query["id"], let id = UUID(uuidString: s) else {
+            refuse("400 Bad Request", Data(#"{"error":"bad id"}"#.utf8)); return
+        }
+        let cols = min(500, max(10, Int(query["cols"] ?? "") ?? 80))
+        let rows = min(200, max(4, Int(query["rows"] ?? "") ?? 24))
+        let takeover = query["takeover"] == "1"
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let app = self.app else {
+                refuse("503 Service Unavailable", Data(#"{"error":"no tmux"}"#.utf8)); return
+            }
+            // `app.remote.tmuxPath` is the only main-actor read here. Everything after — the
+            // has-session probe (a synchronous tmux spawn, one per attach), the handshake, the PTY
+            // bridge — runs on the server's queue, so a wedged tmux can never sit on the main
+            // thread; the probe itself is capped at tmuxTimeout (RemoteServer.sessionExists).
+            let tmuxPath = app.remote.tmuxPath
+            self.queue.async { [weak self] in
+                guard let self else { conn.cancel(); return }
+                guard let tmuxPath else {
+                    refuse("503 Service Unavailable", Data(#"{"error":"no tmux"}"#.utf8)); return
+                }
+                // A dead session would make the attach exit at once; say so before upgrading.
+                guard RemoteServer.sessionExists(tmuxPath: tmuxPath, id: id) else {
+                    refuse("404 Not Found", Data(#"{"error":"no such session"}"#.utf8),
+                           facts: ["term.id": .string(id.uuidString)])
+                    return
+                }
+                let session = RemoteServer.sessionName(for: id)
+                let leftover = HTTPReply.take(conn)?.leftover ?? Data()
+                WebAudit.shared.finish(scope, status: "101 Switching Protocols", bytes: 0, query: head.query,
+                                       facts: ["term.id": .string(id.uuidString),
+                                               "term.session": .string(session),
+                                               "term.takeover": .bool(takeover)])
+                conn.send(content: WebSocketCodec.handshakeResponse(key: key), completion: .contentProcessed { error in
+                    guard error == nil else { conn.cancel(); return }
+                    self.queue.async {
+                        let ws = WebSocketConnection(conn: conn, queue: self.queue)
+                        let bridge = TermBridge(tmuxPath: tmuxPath, socket: RemoteServer.socket, session: session,
+                                                takeover: takeover,
+                                                onOutput: { data in ws.send(binary: data) },
+                                                onExit: { _ in ws.close(code: 1000, reason: "tmux exited") })
+                        ws.onBinary = { data in bridge.write(data) }
+                        ws.onText = { text in
+                            guard let c = try? JSONDecoder().decode(TermControl.self, from: Data(text.utf8)),
+                                  c.t == .resize, let cols = c.cols, let rows = c.rows else { return }
+                            bridge.resize(cols: cols, rows: rows)
+                        }
+                        ws.onClose = { bridge.close() }
+                        if bridge.start(cols: cols, rows: rows) {
+                            ws.start(leftover: leftover)
+                        } else {
+                            ws.close(code: 1011, reason: "could not attach")
+                        }
+                    }
+                })
+            }
+        }
+    }
+
+    // MARK: - Pairing (the iPhone app)
+
+    /// `POST /pair` trades the code the Mac is showing for a device token. Open to any address —
+    /// that is the point, the phone is not trusted yet — and safe because the code is one-time,
+    /// short-lived and burnt after a few wrong tries (DeviceRegistry).
+    ///
+    /// `/pair/offer` (put a code on offer, or read the current one) and `/devices` (list, revoke)
+    /// are loopback only: with no authentication yet, anyone on the Wi-Fi could otherwise mint a
+    /// code for themselves or revoke the owner's phone. `project-manager pair` and the desktop's
+    /// pairing dialog are both on this Mac.
+    private func handlePairing(_ conn: NWConnection, _ head: HTTPRequestHead?, _ body: Data,
+                               _ query: [String: String], _ ip: String, _ scope: WebAudit.Scope) {
+        let method = head?.method.uppercased() ?? "GET"
+        let path = head?.path ?? ""
+        func answer(_ status: String, _ data: Data, facts: [String: AuditValue] = [:]) {
+            WebAudit.shared.finish(scope, status: status, bytes: data.count, query: query, facts: facts)
+            send(conn, status: status, type: "application/json", body: data, setCookie: scope.setCookie)
+        }
+        func json(_ status: String, _ object: [String: Any], facts: [String: AuditValue] = [:]) {
+            answer(status, (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]))
+                   ?? Data("{}".utf8), facts: facts)
+        }
+        func encoded<T: Encodable>(_ status: String, _ value: T, facts: [String: AuditValue] = [:]) {
+            answer(status, (try? Self.pairingEncoder.encode(value)) ?? Data("{}".utf8), facts: facts)
+        }
+
+        if path == "/pair" {
+            guard method == "POST" else { json("405 Method Not Allowed", ["error": "POST only"]); return }
+            guard let request = try? JSONDecoder().decode(PairRequest.self, from: body) else {
+                json("400 Bad Request", ["error": PairError.badRequest.rawValue]); return
+            }
+            switch devices.pair(code: request.code, name: request.name, model: request.model) {
+            case .paired(let token, let device):
+                FV.log("devices: paired \(device.name) (\(device.model)) as \(device.id) from \(ip)")
+                encoded("200 OK", PairReply(token: token, deviceId: device.id, machine: .current(port: port)),
+                        facts: ["device.id": .string(device.id), "device.name": .string(device.name)])
+            case .refused(let why, let remaining):
+                FV.log("devices: pairing refused (\(why.rawValue)) from \(ip)")
+                var reply: [String: Any] = ["error": why.rawValue]
+                if let remaining { reply["remaining"] = remaining }
+                json("403 Forbidden", reply)
+            }
+            return
+        }
+
+        guard IPScope.classify(ip) == .loopback else {
+            json("403 Forbidden", ["error": "only from this Mac"]); return
+        }
+        switch (method, path) {
+        case ("POST", "/pair/offer"):
+            json("200 OK", Self.offerJSON(devices.newOffer(), machine: .current(port: port)))
+        case ("GET", "/pair/offer"):
+            guard let offer = devices.currentOffer else { json("404 Not Found", ["error": "no code on offer"]); return }
+            json("200 OK", Self.offerJSON(offer, machine: .current(port: port)))
+        case ("POST", "/pair/cancel"):
+            devices.cancelOffer()
+            json("200 OK", ["ok": true])
+        case ("GET", "/devices"):
+            encoded("200 OK", devices.devices.map(\.info))
+        case ("POST", "/devices/revoke"):
+            guard let id = query["id"], !id.isEmpty else { json("400 Bad Request", ["error": "id"]); return }
+            let done = devices.revoke(id: id)
+            if done { FV.log("devices: revoked \(id)") }
+            json(done ? "200 OK" : "404 Not Found", done ? ["ok": true] : ["error": "no such device, or already revoked"],
+                 facts: ["device.id": .string(id)])
+        default:
+            json("404 Not Found", ["error": "not found"])
+        }
+    }
+
+    /// Dates as epoch seconds, like every other time this server sends.
+    private static let pairingEncoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.outputFormatting = [.sortedKeys]
+        e.dateEncodingStrategy = .secondsSince1970
+        return e
+    }()
+
+    /// What a pairing screen needs: the code to show, and the link the QR carries.
+    static func offerJSON(_ offer: DeviceRegistry.Offer, machine: WebSnapshot.Machine) -> [String: Any] {
+        ["code": offer.code,
+         "display": PairingCode.display(offer.code),
+         "expires": Int(offer.expires.timeIntervalSince1970),
+         "link": pairingLink(offer, machine: machine).url.absoluteString]
+    }
+
+    static func pairingLink(_ offer: DeviceRegistry.Offer, machine m: WebSnapshot.Machine) -> PairingLink {
+        PairingLink(machineId: m.id, name: m.name, host: m.host, lan: m.lan, tailscale: m.tailscale,
+                    port: m.port, code: offer.code)
     }
 
     /// GET /ask?id=&q= — a "BTW" side query: ask the agent using its context without touching the live
@@ -725,7 +901,7 @@ final class WebServer {
         // A retry of a send already typed is answered with the first one's outcome, not typed again.
         let key = query["nonce"].flatMap { $0.isEmpty ? nil : s + "/" + $0 }
         if let key, !Self.claimSend(key, answer: { outcome in
-            answer("200 OK", Data(#"{"ok":true,"submit":"\#(outcome)","repeat":true}"#.utf8))
+            answer("200 OK", Self.typeReply(TypeReply(ok: true, submit: TypeOutcome(rawValue: outcome), repeat: true)))
         }) { return }
         DispatchQueue.main.async { [weak self] in
             guard let self, let app = self.app else {
@@ -737,12 +913,24 @@ final class WebServer {
                 AuditContext.with(scope.actor, trace: scope.trace) {
                     app.webType(id, text: query["text"] ?? "", enter: query["enter"] == "1") { outcome in
                         if let key { Self.settleSend(key, outcome.rawValue) }
-                        answer("200 OK", Data(#"{"ok":true,"submit":"\#(outcome.rawValue)"}"#.utf8))
+                        answer("200 OK", Self.typeReply(TypeReply(ok: true, submit: outcome)))
                     }
                 }
             }
         }
     }
+
+    /// The `/type` answer, encoded with the shared wire type. Sorted keys, as every JSON this server
+    /// sends: the plain answer is byte-for-byte `{"ok":true,"submit":"…"}` as it has always been.
+    private static func typeReply(_ reply: TypeReply) -> Data {
+        (try? wireEncoder.encode(reply)) ?? Data(#"{"ok":false}"#.utf8)
+    }
+
+    private static let wireEncoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.outputFormatting = [.sortedKeys]
+        return e
+    }()
 
     /// Sends by nonce (`/type?…&nonce=`): the outcome once known, and who is waiting for it until then.
     ///
@@ -855,7 +1043,11 @@ final class WebServer {
             out.append(meta)
         }
         out.sort { ($0["ts"] as? String ?? "") > ($1["ts"] as? String ?? "") }
-        // Sorted keys, or the same list comes out in another order and its tag never matches.
+        // Sorted keys, or the same list comes out in another order and its tag never matches. The
+        // meta is passed through raw, not re-encoded as `OutboxFile` (FleetViewClient): the rows
+        // are written by `fleetview-send`, a Python script outside this repo, so an entry with an
+        // extra key must still reach the phone byte-identically — the ETag above is over these
+        // bytes. `OutboxFile` is the shape the app decodes them with (unknown keys ignored).
         let data = (try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys])) ?? Data("[]".utf8)
         WebAudit.shared.finish(scope, status: "200 OK", bytes: data.count, query: query)
         // Asked every 4 s and almost never different: the browser keeps it and gets a 304.
@@ -959,7 +1151,8 @@ final class WebServer {
         }
     }
 
-    /// One directory as JSON: directories first, then files, each with what the row shows.
+    /// One directory as JSON: directories first, then files, each with what the row shows. Encoded
+    /// with the shared wire type (`BrowseListing`, FleetViewClient).
     ///
     /// Capped, because a project contains `node_modules` and a phone does not want ninety thousand
     /// rows — and the cap is reported rather than silently applied, so a short list can be trusted
@@ -980,15 +1173,12 @@ final class WebServer {
         // Two passes rather than one sort: Swift's sort is not stable, and a `dir` comparison alone
         // would shuffle the name order inside each half.
         let ordered = rows.filter(\.dir) + rows.filter { !$0.dir }
-        let payload: [String: Any] = [
-            "path": dir.path,
-            "root": root.path,
-            "parent": dir.path == root.path ? "" : dir.deletingLastPathComponent().path,
-            "truncated": all.count > capped.count,
-            "entries": ordered.map { ["name": $0.name, "dir": $0.dir, "size": $0.size, "mtime": $0.mtime] },
-        ]
-        return ((try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8),
-                all.count, all.count > capped.count)
+        let payload = BrowseListing(
+            path: dir.path, root: root.path,
+            parent: dir.path == root.path ? "" : dir.deletingLastPathComponent().path,
+            truncated: all.count > capped.count,
+            entries: ordered.map { BrowseEntry(name: $0.name, dir: $0.dir, size: $0.size, mtime: $0.mtime) })
+        return (FleetWire.encode(payload), all.count, all.count > capped.count)
     }
 
     /// GET /read?path=<file> — the bytes of one file inside a project.
@@ -1081,30 +1271,32 @@ final class WebServer {
                             _ query: [String: String], _ scope: WebAudit.Scope) {
         projectRoots(conn) { [weak self] roots in
             guard let self else { return }
-            func answer(_ status: String, _ payload: [String: Any], facts: [String: AuditValue] = [:]) {
-                let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
+            // Typed wire replies (`SaveReply`/`ErrorReply`, FleetViewClient) so the phone and the
+            // page decode the same shape.
+            func answer(_ status: String, _ payload: some Encodable, facts: [String: AuditValue] = [:]) {
+                let data = FleetWire.encode(payload)
                 WebAudit.shared.finish(scope, status: status, bytes: data.count, query: query,
                                        facts: facts)
                 self.send(conn, status: status, type: "application/json", body: data,
                           setCookie: scope.setCookie)
             }
             guard head?.method.uppercased() == "POST" else {
-                answer("405 Method Not Allowed", ["error": "POST only"]); return
+                answer("405 Method Not Allowed", ErrorReply(error: "POST only")); return
             }
             guard let raw = query["path"], let target = Self.confine(raw, roots: roots) else {
-                answer("403 Forbidden", ["error": "that path is not inside a project"]); return
+                answer("403 Forbidden", ErrorReply(error: "that path is not inside a project")); return
             }
             let url = target.url
             guard Self.editable.contains(url.pathExtension.lowercased()) else {
-                answer("403 Forbidden", ["error": "only markdown files can be edited here"]); return
+                answer("403 Forbidden", ErrorReply(error: "only markdown files can be edited here")); return
             }
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue,
                   let current = try? Data(contentsOf: url) else {
-                answer("404 Not Found", ["error": "no such file"]); return
+                answer("404 Not Found", ErrorReply(error: "no such file")); return
             }
             guard String(data: body, encoding: .utf8) != nil else {
-                answer("400 Bad Request", ["error": "not UTF-8 text"]); return
+                answer("400 Bad Request", ErrorReply(error: "not UTF-8 text")); return
             }
             let was = AuditDigest.sha256(data: current), now = AuditDigest.sha256(data: body)
             let forced = query["force"] == "1"
@@ -1116,7 +1308,7 @@ final class WebServer {
                                             "file.base": query["base"].map { .string($0) },
                                             "forced": .bool(forced)])
             if !forced, query["base"] != was {
-                answer("409 Conflict", ["error": "changed", "version": was], facts: facts); return
+                answer("409 Conflict", SaveReply(version: was, error: "changed"), facts: facts); return
             }
             // The desktop file window's save: checked against `base` again at the moment of writing,
             // written beside the project rather than in it, swapped in with the file's mode, ACL and
@@ -1126,12 +1318,12 @@ final class WebServer {
             switch FileSave.save(body, to: url.path, base: forced ? nil : was, force: forced, allowInPlace: false) {
             case .saved:
                 FV.log("save: \(body.count) bytes → \(url.path)")
-                answer("200 OK", ["version": now, "bytes": body.count], facts: facts)
+                answer("200 OK", SaveReply(version: now, bytes: body.count), facts: facts)
             case .conflict(let current):
-                answer("409 Conflict", ["error": "changed", "version": current ?? was], facts: facts)
+                answer("409 Conflict", SaveReply(version: current ?? was, error: "changed"), facts: facts)
             case .failed(let why):
                 FV.log("save failed: \(url.path): \(why)")
-                answer("500 Internal Server Error", ["error": "could not write it"], facts: facts)
+                answer("500 Internal Server Error", ErrorReply(error: "could not write it"), facts: facts)
             }
         }
     }

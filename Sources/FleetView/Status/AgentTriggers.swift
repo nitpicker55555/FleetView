@@ -1,48 +1,9 @@
+import FleetViewClient
 import Foundation
 
-/// Something that will make an agent act later without anyone typing to it.
-///
-/// Three sources, because there are three ways it happens on this board:
-///  • **cron** — a Claude session's scheduled prompts: `CronCreate`, and the one-shot wakeups behind
-///    `/loop` (`ScheduleWakeup`). They live only in the CLI's memory — nothing on disk lists them —
-///    so the only authority is the CLI itself, which reports them in every Stop hook as
-///    `session_crons` (Claude Code 2.1.280; older builds leave the key out).
-///  • **background** — work the session left running that wakes it when it ends or reports:
-///    background shells, monitors, subagents. Same hook, `background_tasks`.
-///  • **launchd** — a LaunchAgent whose command line names the terminal, which is how the fleet's
-///    own scheduled pings reach a card (see `LaunchdTriggers`).
-///
-/// Codex CLI has no session scheduler at all (checked against codex-cli 0.163), so a Codex card
-/// can only ever show the third kind.
-struct AgentTrigger: Codable, Hashable, Sendable, Identifiable {
-    enum Kind: String, Codable, Sendable { case cron, background, launchd }
-
-    var kind: Kind
-    /// The agent's own id for it (what `CronDelete` / `TaskStop` take), or the launchd label.
-    var id: String
-    /// Five-field cron, local time. For launchd a `StartCalendarInterval` written the same way —
-    /// the two mean the same thing, field for field — and several of them joined by `;`.
-    var schedule: String?
-    var recurring: Bool?
-    /// What it will say (a cron's prompt), what is running (a task's description), or for launchd
-    /// the command it runs. The hook clips prompts at 1,000 characters; the transcript has the rest.
-    var text: String
-    /// Background work: "shell", "monitor", "subagent", … and its state.
-    var taskType: String?
-    var status: String?
-    /// A background shell's command line; a LaunchAgent's arguments.
-    var command: String?
-    /// launchd `StartInterval`, seconds.
-    var interval: Int?
-    /// The LaunchAgent's plist.
-    var path: String?
-
-    /// Unique across kinds, for lists and for remembering a cancellation in flight.
-    var key: String { kind.rawValue + ":" + id }
-
-    /// Will it fire at a time (as opposed to when some work ends)?
-    var isTimed: Bool { kind != .background }
-}
+/// `AgentTrigger` itself lives in FleetViewClient (Sources/FleetViewClient/Triggers.swift) — it is
+/// both the persisted shape of `~/.fleetview/triggers.json` and the wire shape of `/triggers`, so
+/// the server encodes with the very type the iPhone app decodes with.
 
 /// The last list a terminal's agent reported, and when.
 struct TriggerReport: Codable, Hashable, Sendable {

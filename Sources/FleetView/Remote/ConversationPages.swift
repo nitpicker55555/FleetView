@@ -1,11 +1,8 @@
+import FleetViewClient
 import Foundation
 
-/// One prompt in `GET /conversation?prompts=1`.
-struct ConvPrompt: Codable {
-    let at: Double
-    let text: String
-    let ts: String?
-}
+// `ConvPrompt` — one prompt in `GET /conversation?prompts=1` — lives in FleetViewClient with the
+// rest of the /conversation wire types.
 
 /// One transcript line, kept small: where it is, and the few fields that decide whether it belongs
 /// to the conversation being shown. What ConversationPages indexes a whole file into, and what

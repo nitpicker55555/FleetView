@@ -107,7 +107,11 @@ final class WebAudit: @unchecked Sendable {
 
     // MARK: - Per request
 
-    func begin(request: HTTPRequestHead?, ip: String, port: Int?) -> Scope {
+    /// `device`: the paired device whose token the request carried (the iPhone app), so its actions
+    /// read as that phone rather than as one more anonymous browser session. Recorded in the actor's
+    /// `extra`, which every record already carries and which may hold any key — nothing to migrate.
+    func begin(request: HTTPRequestHead?, ip: String, port: Int?,
+               device: (id: String, name: String)? = nil) -> Scope {
         let now = Date()
         // `/raw/<file>` carries a file path in the URL's path, so every file read that way would be a
         // path of its own in the session's per-path counts. One route, one name; the file is in facts.
@@ -142,6 +146,11 @@ final class WebAudit: @unchecked Sendable {
                                extra: caller(request))
         }
 
+        if let device {
+            actor.extra["device.id"] = .string(device.id)
+            actor.extra["device.name"] = .string(device.name)
+        }
+
         let trace = AuditTrace(id: Identifiers.ulid(now: now),
                                requestID: Identifiers.ulid(now: now),
                                webSessionID: session.id)
@@ -166,7 +175,8 @@ final class WebAudit: @unchecked Sendable {
     /// download was, a command's exit code — and goes into the record as is.
     func finish(_ scope: Scope, status: String, bytes: Int, query: [String: String],
                 facts: [String: AuditValue] = [:]) {
-        let ok = status.hasPrefix("2")
+        // 101: a WebSocket upgrade (`/stream`) was accepted, not refused.
+        let ok = status.hasPrefix("2") || status.hasPrefix("101")
         let duration = Int(Date().timeIntervalSince(scope.startedAt) * 1_000_000_000)
 
         guard ok else {

@@ -3667,6 +3667,83 @@ def cmd_pm(a):
             sys.exit(130)
     sys.exit("unknown pm action %r" % act)
 
+def _pairing(method, path):
+    """The pairing endpoints answer only from this Mac (FleetView refuses them over the network
+    until sign-in exists), so these commands work here, or over SSH on the Mac they are about."""
+    req = urllib.request.Request(BASE + path, data=(b"" if method == "POST" else None), method=method,
+                                 headers=_headers())
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, json.loads(r.read().decode("utf-8", "replace") or "{}")
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "replace")
+        try:
+            return e.code, json.loads(raw)
+        except ValueError:
+            sys.exit("%s does not know pairing (HTTP %d): its FleetView predates the iPhone app" % (BASE, e.code))
+    except urllib.error.URLError as e:
+        sys.exit("cannot reach FleetView at %s (%s)." % (BASE, e))
+
+
+def cmd_pair(a):
+    """Put a one-time pairing code on offer and show it, as text and (with qrencode) as a QR code —
+    the way to pair the iPhone app with a Mac that has no screen to show the desktop dialog on."""
+    if a.cancel:
+        _pairing("POST", "/pair/cancel")
+        print("pairing code withdrawn")
+        return
+    code, o = _pairing("POST", "/pair/offer")
+    if code != 200:
+        sys.exit(o.get("error", "HTTP %d" % code))
+    left = max(0, int(o["expires"] - time.time()))
+    print("pair the FleetView iPhone app: scan this, or enter the code by hand\n")
+    qr = None
+    for d in os.environ.get("PATH", "").split(os.pathsep) + ["/opt/homebrew/bin", "/usr/local/bin"]:
+        if d and os.access(os.path.join(d, "qrencode"), os.X_OK):
+            qr = os.path.join(d, "qrencode"); break
+    if qr:
+        subprocess.call([qr, "-t", "ansiutf8", "-m", "2", o["link"]])
+    else:
+        print("  (brew install qrencode to draw the QR code here)")
+    print("\n  code    %s" % c("1", o["display"]))
+    print("  link    %s" % o["link"])
+    print("  expires in %d:%02d — once, for one device; `%s` withdraws it" % (left // 60, left % 60, _cmd("project-manager pair --cancel")))
+
+
+def cmd_devices(a):
+    """The devices paired with this FleetView; `devices revoke <id|name>` cuts one off."""
+    code, rows = _pairing("GET", "/devices")
+    if code != 200:
+        sys.exit(rows.get("error", "HTTP %d" % code) if isinstance(rows, dict) else "HTTP %d" % code)
+    if a.action == "revoke":
+        if not a.sel:
+            sys.exit("which device? give its id (or a unique part of it) or its name")
+        s = a.sel.lower()
+        live = [d for d in rows if not d.get("revoked")]
+        hit = ([d for d in live if d["id"] == s] or [d for d in live if d["id"].startswith(s)]
+               or [d for d in live if s in d["name"].lower()])
+        if len(hit) != 1:
+            sys.exit("%s device matches %r" % ("no" if not hit else "more than one", a.sel))
+        code, o = _pairing("POST", "/devices/revoke?id=" + urllib.parse.quote(hit[0]["id"]))
+        if code != 200:
+            sys.exit(o.get("error", "HTTP %d" % code))
+        print("revoked %s (%s): its token no longer works" % (hit[0]["name"], hit[0]["id"][:8]))
+        return
+    if a.json:
+        print(json.dumps(rows, indent=2, ensure_ascii=False)); return
+    if not rows:
+        print("no device is paired yet — `%s` shows a code" % _cmd("project-manager pair")); return
+    now = time.time()
+    for d in sorted(rows, key=lambda d: d.get("created", 0), reverse=True):
+        if d.get("revoked"):
+            when = c("2", "revoked %s ago" % ago(int(now - d["revoked"])))
+        elif d.get("lastSeen"):
+            when = "seen %s ago" % ago(int(now - d["lastSeen"]))
+        else:
+            when = "never seen"
+        print("%s  %-24s %-14s %s" % (d["id"][:8], d["name"][:24], d.get("model", "")[:14], when))
+
+
 def main():
     p = argparse.ArgumentParser(prog="project-manager", description="Control a running FleetView instance.")
     p.add_argument("-u", "--url", help="target another FleetView (same as FLEETVIEW_URL)")
@@ -3881,6 +3958,14 @@ def main():
     s.add_argument("--full", action="store_true", help="the whole answer, not the first %d characters" % REPLY_CAP)
     s.add_argument("-l", "--lines", type=int, default=200, help="show/tail: how much")
     s.set_defaults(fn=cmd_pm)
+    s = sub.add_parser("pair", help="pair the iPhone app: show a one-time code (and QR) for it")
+    s.add_argument("--cancel", action="store_true", help="withdraw the code on offer")
+    s.set_defaults(fn=cmd_pair)
+    s = sub.add_parser("devices", help="devices paired with this FleetView; `devices revoke <id|name>`")
+    s.add_argument("action", nargs="?", choices=("ls", "revoke"), help="default: ls")
+    s.add_argument("sel", nargs="?", help="revoke: the device's id (or a unique part of it) or its name")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_devices)
     s = sub.add_parser("notes", help="the shared Notes list / web quick-commands")
     s.add_argument("action", nargs="?", choices=("ls", "add", "rm"), help="default: ls")
     s.add_argument("rest", nargs="*", help="text to add, or which note to remove")

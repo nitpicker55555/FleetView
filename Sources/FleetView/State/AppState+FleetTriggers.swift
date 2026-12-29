@@ -1,4 +1,5 @@
 import FleetViewAudit
+import FleetViewClient
 import Foundation
 
 /// The app's side of the fleet triggers (see FleetTriggerEngine): starting the engine, the HTTP API
@@ -29,17 +30,21 @@ extension AppState {
     func fleetTriggerResponse(path: String, method: String, query: [String: String], body: Data,
                               caller: String?) -> (status: String, body: Data) {
         let engine = FleetTriggerEngine.shared
-        func json(_ status: String, _ obj: Any) -> (String, Data) {
-            (status, (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])) ?? Data("{}".utf8))
+        // The answers are encoded with the shared wire types (FleetViewClient), so the app decodes
+        // exactly what the page does. FleetWire's encoder is sorted keys without escaping slashes;
+        // where a value contains '/', JSONSerialization would have written '\/'. No ETag is taken
+        // over these routes, so the bytes no one hashes may differ.
+        func encoded<T: Encodable>(_ status: String, _ value: T) -> (String, Data) {
+            (status, FleetWire.encode(value))
         }
-        func bad(_ status: String, _ msg: String) -> (String, Data) { json(status, ["error": msg]) }
+        func bad(_ status: String, _ msg: String) -> (String, Data) { encoded(status, ErrorReply(error: msg)) }
         let mutating = path != "/fleet-triggers" && path != "/fleet-triggers/log"
         if mutating && method != "POST" { return bad("405 Method Not Allowed", "POST only") }
         let id = query["id"] ?? ""
 
         switch path {
         case "/fleet-triggers":
-            return json("200 OK", ["triggers": engine.list().map(fleetTriggerJSON)])
+            return encoded("200 OK", FleetTriggerList(triggers: engine.list().map(fleetTriggerEntry)))
 
         case "/fleet-triggers/add":
             guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
@@ -54,7 +59,7 @@ extension AppState {
                                      sourceName: name, sourceTranscript: transcript, createdAt: Date())
             do {
                 let t = try engine.add(draft)
-                return json("200 OK", fleetTriggerJSON(FleetTriggerStatus(trigger: t, running: false)))
+                return encoded("200 OK", fleetTriggerEntry(FleetTriggerStatus(trigger: t, running: false)))
             } catch FleetTriggerEngine.Failure.invalid(let why) {
                 return bad("400 Bad Request", why)
             } catch {
@@ -62,28 +67,28 @@ extension AppState {
             }
 
         case "/fleet-triggers/rm":
-            return engine.remove(id) ? json("200 OK", ["ok": true]) : bad("404 Not Found", "no trigger \(id)")
+            return engine.remove(id) ? encoded("200 OK", OkReply(ok: true)) : bad("404 Not Found", "no trigger \(id)")
 
         case "/fleet-triggers/fire":
             if let why = engine.fire(id) {
                 return bad(why == "no such trigger" ? "404 Not Found" : "409 Conflict", why)
             }
-            return json("200 OK", ["ok": true])
+            return encoded("200 OK", OkReply(ok: true))
 
         case "/fleet-triggers/pause":
             guard let t = engine.setPaused(id, query["on"] != "0") else { return bad("404 Not Found", "no trigger \(id)") }
-            return json("200 OK", fleetTriggerJSON(FleetTriggerStatus(trigger: t, running: false)))
+            return encoded("200 OK", fleetTriggerEntry(FleetTriggerStatus(trigger: t, running: false)))
 
         case "/fleet-triggers/log":
             guard let text = engine.log(id, lines: Int(query["n"] ?? "") ?? 200) else {
                 return bad("404 Not Found", "no trigger \(id)")
             }
-            return json("200 OK", ["log": text])
+            return encoded("200 OK", FleetTriggerLog(log: text))
 
         case "/fleet-triggers/restore":
             guard let t = engine.get(id) else { return bad("404 Not Found", "no trigger \(id)") }
             let (status, body) = restoreFleetTriggerSource(t)
-            return json(status, body)
+            return (status, FleetWire.encode(RestoreReply(jsonObject: body)))
 
         default:
             return bad("404 Not Found", "no such route")
@@ -107,20 +112,19 @@ extension AppState {
 
     /// The trigger as the API shows it: the stored fields, whether it is running, and what has
     /// become of its source card since — so a list can say "removed" rather than show a dead id.
-    func fleetTriggerJSON(_ s: FleetTriggerStatus) -> [String: Any] {
-        var out = ((try? FleetTriggerEngine.encoder.encode(s.trigger))
-            .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:]
-        out["running"] = s.running
+    /// Encoded as `FleetTriggerEntry` (FleetViewClient) at the route.
+    func fleetTriggerEntry(_ s: FleetTriggerStatus) -> FleetTriggerEntry {
+        var card: SourceCard?
         if let src = s.trigger.source, let id = UUID(uuidString: src) {
             if let t = terminals.first(where: { $0.id == id }) {
-                out["sourceCard"] = ["state": "board", "name": t.name, "status": t.status.apiLabel]
+                card = SourceCard(state: "board", name: t.name, status: t.status.apiLabel)
             } else if let a = terminalArchive.first(where: { $0.id == id }) {
-                out["sourceCard"] = ["state": "removed", "name": a.name]
+                card = SourceCard(state: "removed", name: a.name)
             } else {
-                out["sourceCard"] = ["state": "gone"]
+                card = SourceCard(state: "gone")
             }
         }
-        return out
+        return FleetTriggerEntry(trigger: s.trigger, running: s.running, sourceCard: card)
     }
 
     /// Bring back the card that set a trigger up, in its latest conversation.

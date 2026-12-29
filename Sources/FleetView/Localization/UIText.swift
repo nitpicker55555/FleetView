@@ -602,6 +602,18 @@ enum UIText {
     case shareSettingsWorks(String)
     case dockShare
     case shareWindowTitle(String)
+    case pairOpen
+    case pairTitle
+    case pairBody
+    case pairExpiresIn(String)
+    case pairNoCode
+    case pairNewCode
+    case pairDevices
+    case pairNoDevices
+    case pairRevoke
+    case pairRevoked(String)
+    case pairSeen(String)
+    case pairNotYetRequired
 }
 
 /// The language the UI is drawn in: Chinese when the first preferred language is any Chinese,

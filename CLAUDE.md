@@ -15,6 +15,7 @@ operational files from being swept into a commit by whoever runs `git add -A` ne
 | `Sources/FleetViewAudit/` | the audit engine — Foundation only, deliberately no SwiftUI/AppKit/AppState |
 | `Sources/FleetViewFiles/` | the file window's logic: exact text round-trips, saving, read-only git — Foundation only |
 | `Editor/` | the file window's editor page (CodeMirror); `Editor/build.sh` rebuilds `Editor/dist/`, which is committed |
+| `iOS/` | the iPhone app. `iOS/project.yml` is the source of truth; `cd iOS && xcodegen` generates the (ignored) `.xcodeproj` and `Info.plist`. Bundle id is a placeholder (`BUNDLE_ID_PREFIX`). See [`docs/design/2026-12-25-ios-client.md`](docs/design/2026-12-25-ios-client.md) |
 | `Tests/FleetViewAuditTests/` | `swift run FleetViewAuditTests` (not `swift test` — see Package.swift) |
 | `docs/design/` | design notes, dated |
 | `docs/问题与修复/` | incident records, dated: symptom, root cause, fix, how it was verified (index in its README) |

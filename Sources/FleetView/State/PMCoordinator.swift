@@ -1,5 +1,6 @@
-import Foundation
 import FleetViewAudit
+import FleetViewClient
+import Foundation
 
 /// Where the PM keeps everything, outside the repo like the rest of FleetView's runtime state.
 ///
@@ -535,10 +536,12 @@ final class PMCoordinator: ObservableObject {
 
     // MARK: Web
 
-    /// `/manager…` — what the dock and the phone draw the PM's side of things from.
+    /// `/manager…` — what the dock and the phone draw the PM's side of things from. Encoded with
+    /// the shared wire types (`PMSummary`/`PMThread`/`PMReply` in FleetViewClient) so the app decodes
+    /// exactly what the page does.
     func webResponse(path: String, query: [String: String]) -> (String, String, Data) {
-        func json(_ obj: Any, _ status: String = "200 OK") -> (String, String, Data) {
-            (status, "application/json", (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8))
+        func json<T: Encodable>(_ value: T, _ status: String = "200 OK") -> (String, String, Data) {
+            (status, "application/json", FleetWire.encode(value))
         }
         switch path {
         case "/manager":
@@ -547,55 +550,53 @@ final class PMCoordinator: ObservableObject {
             ensureRunning()
             return json(summary())
         case "/manager/thread":
-            guard let k = query["key"], let th = thread(k) else { return json(["error": "unknown"], "404 Not Found") }
-            return json(Self.threadJSON(th, full: true))
+            guard let k = query["key"], let th = thread(k) else {
+                return json(ErrorReply(error: "unknown"), "404 Not Found")
+            }
+            return json(Self.threadWire(th, full: true))
         case "/manager/ask":
             guard let k = query["key"], let q = query["q"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !q.isEmpty else { return json(["error": "bad request"], "400 Bad Request") }
+                  !q.isEmpty else { return json(ErrorReply(error: "bad request"), "400 Bad Request") }
             switch ask(key: k, question: q) {
-            case .started:   return json(["ok": true])
-            case .busy:      return json(["error": "busy"], "409 Conflict")
-            case .unknown:   return json(["error": "unknown"], "404 Not Found")
-            case .noSession: return json(["error": "nosession"], "409 Conflict")
+            case .started:   return json(PMReply(ok: true))
+            case .busy:      return json(PMReply(error: "busy"), "409 Conflict")
+            case .unknown:   return json(PMReply(error: "unknown"), "404 Not Found")
+            case .noSession: return json(PMReply(error: "nosession"), "409 Conflict")
             }
         case "/manager/refork":
-            guard let k = query["key"], refork(key: k) else { return json(["error": "unknown"], "404 Not Found") }
-            return json(["ok": true])
-        default:
-            return json(["error": "not found"], "404 Not Found")
-        }
-    }
-
-    private func summary() -> [String: Any] {
-        var out: [String: Any] = ["enabled": Self.enabled, "home": PMPaths.home.path]
-        if let id = terminalId, let t = app?.terminals.first(where: { $0.id == id }) {
-            out["id"] = id.uuidString
-            out["status"] = t.status.rawValue
-            out["session"] = app?.askSpec(id) != nil
-        }
-        out["threads"] = threads.values.sorted { $0.updated > $1.updated }.map { Self.threadJSON($0, full: false) }
-        out["workers"] = Array(roster.workers.keys)
-        return out
-    }
-
-    private static func threadJSON(_ th: AskThread, full: Bool) -> [String: Any] {
-        let ms: (Date) -> Double = { ($0.timeIntervalSince1970 * 1000).rounded() }
-        var o: [String: Any] = [
-            "key": th.key, "name": th.name, "turns": th.turns.count,
-            "waiting": th.turns.last.map { $0.a == nil && $0.failed != true } ?? false,
-            "forked": th.fork != nil, "updated": ms(th.updated), "file": AskThread.mdURL(th).path,
-        ]
-        if full {
-            o["items"] = th.turns.map { t -> [String: Any] in
-                var x: [String: Any] = ["id": t.id, "q": t.q, "askedAt": ms(t.askedAt)]
-                if let a = t.a { x["a"] = a }
-                if let d = t.answeredAt { x["answeredAt"] = ms(d) }
-                if t.failed == true { x["failed"] = true }
-                if t.forked == true { x["forked"] = true }
-                return x
+            guard let k = query["key"], refork(key: k) else {
+                return json(ErrorReply(error: "unknown"), "404 Not Found")
             }
+            return json(PMReply(ok: true))
+        default:
+            return json(ErrorReply(error: "not found"), "404 Not Found")
         }
-        return o
+    }
+
+    private func summary() -> PMSummary {
+        var id: String?, status: String?, session: Bool?
+        if let tid = terminalId, let t = app?.terminals.first(where: { $0.id == tid }) {
+            id = tid.uuidString
+            status = t.status.rawValue
+            session = app?.askSpec(tid) != nil
+        }
+        return PMSummary(enabled: Self.enabled, home: PMPaths.home.path, id: id, status: status,
+                         session: session,
+                         threads: threads.values.sorted { $0.updated > $1.updated }
+                             .map { Self.threadWire($0, full: false) },
+                         workers: Array(roster.workers.keys))
+    }
+
+    private static func threadWire(_ th: AskThread, full: Bool) -> PMThread {
+        let ms: (Date) -> Double = { ($0.timeIntervalSince1970 * 1000).rounded() }
+        return PMThread(
+            key: th.key, name: th.name, turns: th.turns.count,
+            waiting: th.turns.last.map { $0.a == nil && $0.failed != true } ?? false,
+            forked: th.fork != nil, updated: ms(th.updated), file: AskThread.mdURL(th).path,
+            items: full ? th.turns.map { t in
+                PMThreadItem(id: t.id, q: t.q, askedAt: ms(t.askedAt), a: t.a,
+                             answeredAt: t.answeredAt.map(ms), failed: t.failed, forked: t.forked)
+            } : nil)
     }
 
     // MARK: Home

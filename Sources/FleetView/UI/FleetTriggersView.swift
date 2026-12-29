@@ -1,3 +1,4 @@
+import FleetViewClient
 import SwiftUI
 import AppKit
 

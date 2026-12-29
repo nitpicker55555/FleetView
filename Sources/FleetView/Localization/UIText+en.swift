@@ -602,6 +602,18 @@ extension UIText {
         case .shareSettingsWorks(let a): return "Works: a test page went up at \(a) and was taken down"
         case .dockShare: return "Share"
         case .shareWindowTitle(let a): return "Share · \(a)"
+        case .pairOpen: return "Pair the iPhone app…"
+        case .pairTitle: return "Pair the iPhone app"
+        case .pairBody: return "Scan this with the FleetView app on your iPhone, or type the code into it. The code works once, for five minutes; after that the phone keeps a key of its own and finds this Mac over Wi-Fi or Tailscale by itself."
+        case .pairExpiresIn(let a): return "Expires in \(a)"
+        case .pairNoCode: return "This code is no longer valid: it was used, it expired, or it was guessed wrong too often."
+        case .pairNewCode: return "New code"
+        case .pairDevices: return "Paired devices"
+        case .pairNoDevices: return "No device is paired yet."
+        case .pairRevoke: return "Revoke"
+        case .pairRevoked(let a): return "revoked \(a)"
+        case .pairSeen(let a): return "seen \(a)"
+        case .pairNotYetRequired: return "Pairing is not required yet: until it is, the web dashboard stays open to any device that can reach this Mac, as it is now."
         }
     }
 }

@@ -1,72 +1,12 @@
 import FleetViewAudit
+import FleetViewClient
 import Foundation
 
-/// What starts a fleet trigger. One shape for every kind, so the file and the HTTP API stay flat:
-///
-/// - `cron`  — a five-field cron expression, local time (`cron`)
-/// - `every` — every `every` seconds
-/// - `at`    — once, at `at`
-/// - `watch` — when the file at `path` changes, or the direct contents of the folder there
-/// - `check` — when the command `check` starts succeeding (exit 0), looked at every `interval` s
-/// - `manual`— only when fired: `project-manager trigger fire`, `POST /fleet-triggers/fire`
-///
-/// Every kind can also be fired by hand, which is how any other program raises one.
-struct FleetTriggerWhen: Codable, Sendable, Equatable {
-    var kind: String
-    var cron: String?
-    var every: Double?
-    var at: Date?
-    var path: String?
-    var check: String?
-    var interval: Double?
-
-    static let kinds = ["cron", "every", "at", "watch", "check", "manual"]
-    var isTimed: Bool { kind == "cron" || kind == "every" || kind == "at" }
-}
-
-/// One run: what fired it, how it ended, and the end of what it printed.
-struct FleetTriggerRun: Codable, Sendable, Equatable {
-    var at: Date
-    var reason: String
-    /// nil while it runs, and for a run that never started (then `note` says why).
-    var exit: Int32?
-    var seconds: Double?
-    var tail: String?
-    var note: String?
-}
-
-/// A trigger FleetView itself holds.
-///
-/// The agents' own schedules (`AgentTrigger`) live inside a CLI process and die with its card. These
-/// do not belong to any card: the FleetView process runs them, they survive every card being closed,
-/// and what they run is any program — typically `project-manager`, opening or resuming an agent,
-/// handing it a prompt and removing the card when it is done. Kept in their own file, not in
-/// `state.json`, so a trigger can never cost the board (see the state.json rule in CLAUDE.md).
-///
-/// Every field added after the first release must be Optional, as in state.json.
-struct FleetTrigger: Codable, Sendable, Identifiable, Equatable {
-    var id: String
-    var name: String
-    var when: FleetTriggerWhen
-    /// A shell command, run with `zsh -lc` so it sees the login PATH (`project-manager`, `claude`).
-    var run: String
-    var cwd: String?
-    var timeout: Double?
-    /// The card whose agent created it (its `FLEETVIEW_TERM_ID`), with that card's name and
-    /// conversation at the time — the way back to it when the card has since been removed.
-    var source: String?
-    var sourceName: String?
-    var sourceTranscript: String?
-    var createdAt: Date
-    var paused: Bool?
-    /// The next time-based fire. Persisted, so one that fell while FleetView was not running can be
-    /// caught up when it starts again.
-    var due: Date?
-    var last: FleetTriggerRun?
-    var runs: Int?
-
-    static let defaultTimeout: Double = 3600
-}
+/// `FleetTriggerWhen`, `FleetTriggerRun` and `FleetTrigger` live in FleetViewClient
+/// (Sources/FleetViewClient/FleetTriggers.swift): they are both the persisted shape of
+/// `~/.fleetview/fleet-triggers.json` and the wire shape of `/fleet-triggers`, so the engine and
+/// the route encode with the very type the iPhone app decodes with. The persisted file's encoder
+/// below is unchanged, so the bytes on disk are the same as before the move.
 
 /// A trigger as the UI and the API show it: the stored trigger plus what only the engine knows.
 struct FleetTriggerStatus: Sendable, Identifiable, Equatable {

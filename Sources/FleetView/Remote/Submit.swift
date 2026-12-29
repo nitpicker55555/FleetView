@@ -1,3 +1,4 @@
+import FleetViewClient
 import Foundation
 
 /// Getting a typed prompt to actually *submit* in an agent's TUI, and knowing whether it did.
@@ -18,15 +19,9 @@ import Foundation
 /// Foundation only, and tmux is reached through a closure, so the whole sequence can be driven
 /// against real agents outside the app — which is how it was verified.
 enum Submit {
-    /// What happened to one `/type`.
-    enum Outcome: String, Sendable {
-        case typed        // enter=0: text only, by request
-        case sent         // Enter pressed, not checked — short text, not an agent pane, or the
-                          // text never showed up in the composer to be checked
-        case submitted    // checked: the text reached the composer, then left it
-        case stuck        // checked: still in the composer after every retry
-        case superseded   // another write to this terminal arrived first; stopped checking
-    }
+    /// What happened to one `/type` — the wire type `TypeOutcome` in FleetViewClient, so the iPhone
+    /// app decodes the outcome with the same words this server reports.
+    typealias Outcome = TypeOutcome
 
     /// Run a tmux command: arguments, and whether to capture stdout.
     typealias Tmux = ([String], Bool) -> String

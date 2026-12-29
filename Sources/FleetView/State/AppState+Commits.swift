@@ -1,3 +1,4 @@
+import FleetViewClient
 import FleetViewFiles
 import Foundation
 
@@ -146,31 +147,32 @@ extension AppState {
     }
 
     /// `GET /commits?id=`: one card's commits and uncommitted files, as `project-manager commits`
-    /// prints them. Runs git and waits on the ledger: call off the main actor.
+    /// prints them. Runs git and waits on the ledger: call off the main actor. Encoded with the
+    /// shared wire type (`CommitsReport`), sorted keys as before — the ETag rule for anything the
+    /// page holds a tag for.
     nonisolated static func gitReport(card id: UUID, name: String, project: String, _ book: CardBook) -> Data {
         let made = CommitLedger.made(inTranscripts: transcripts(ofCard: id, book))
         var seen = Set<String>()
-        let commits: [[String: Any]] = made.filter { !CommitLedger.isScratch($0.top) && seen.insert($0.sha).inserted }.map {
-            ["sha": $0.sha, "repo": $0.top, "committed": Int($0.committed.timeIntervalSince1970),
-             "author": $0.author, "subject": $0.subject]
+        let commits: [FleetViewClient.CommitRow] = made.filter { !CommitLedger.isScratch($0.top) && seen.insert($0.sha).inserted }.map {
+            FleetViewClient.CommitRow(sha: $0.sha, repo: $0.top, committed: Int($0.committed.timeIntervalSince1970),
+                      author: $0.author, subject: $0.subject)
         }
-        let open: [[String: Any]] = uncommitted(ofCard: id, book).map {
-            ["repo": $0.repo.toplevel, "files": $0.files, "untracked": $0.untracked]
+        let open: [UncommittedRepo] = uncommitted(ofCard: id, book).map {
+            UncommittedRepo(repo: $0.repo.toplevel, files: $0.files, untracked: $0.untracked)
         }
-        let body: [String: Any] = ["id": id.uuidString, "name": name, "project": project,
-                                   "commits": commits, "uncommitted": open]
-        return (try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])) ?? Data("{}".utf8)
+        return FleetWire.encode(CommitsReport(id: id.uuidString, name: name, project: project,
+                                              commits: commits, uncommitted: open))
     }
 
     /// A card as the reports name it: its uuid, name, and whether it is still on the board.
-    nonisolated private static func cardJSON(_ a: CommitAuthor?) -> [String: Any]? {
-        a.map { ["id": $0.id.uuidString, "name": $0.name, "removed": $0.removed] }
+    nonisolated private static func cardRef(_ a: CommitAuthor?) -> CommitCard? {
+        a.map { CommitCard(id: $0.id.uuidString, name: $0.name, removed: $0.removed) }
     }
 
     /// Which card's agent wrote a file — or, for a folder, each uncommitted file in it — the latest
     /// writer first. A file no agent wrote (a shell command, a hand) has none. Runs git.
     nonisolated private static func writerRows(path raw: String, cards: [String: CommitAuthor])
-        -> (top: String, path: String, rows: [[String: Any]]) {
+        -> (top: String, path: String, rows: [WriterRow]) {
         let path = (raw as NSString).standardizingPath
         var isDir: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
@@ -196,14 +198,15 @@ extension AppState {
             ? status.keys.filter { $0 == path || $0.hasPrefix(path.hasSuffix("/") ? path : path + "/") }.sorted()
             : [path]
         let writers = CommitLedger.writers(of: files)
-        let rows: [[String: Any]] = files.map { f in
-            let who: [[String: Any]] = (writers[f] ?? []).map { w in
-                var row: [String: Any] = ["at": Int(w.at.timeIntervalSince1970), "transcript": w.transcript]
-                if let c = cardJSON(cards[w.transcript]) { row.merge(c) { a, _ in a } }
-                return row
+        let rows: [WriterRow] = files.map { f in
+            let who: [WriterAt] = (writers[f] ?? []).map { w in
+                let c = cardRef(cards[w.transcript])
+                return WriterAt(at: Int(w.at.timeIntervalSince1970), transcript: w.transcript,
+                                id: c?.id, name: c?.name, removed: c?.removed)
             }
-            return ["path": top.isEmpty ? f : String(f.dropFirst(top.count + 1)),
-                    "status": status[f] ?? (exists || isDir.boolValue ? "clean" : "missing"), "writers": who]
+            return WriterRow(path: top.isEmpty ? f : String(f.dropFirst(top.count + 1)),
+                             status: status[f] ?? (exists || isDir.boolValue ? "clean" : "missing"),
+                             writers: who)
         }
         return (top, path, rows)
     }
@@ -211,8 +214,7 @@ extension AppState {
     /// `GET /writers?path=`: see `writerRows`. Runs git: call off the main actor.
     nonisolated static func writersReport(path raw: String, _ book: CardBook) -> Data {
         let (top, path, rows) = writerRows(path: raw, cards: cardsByTranscript(book))
-        let body: [String: Any] = ["repo": top, "path": path, "files": rows]
-        return (try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])) ?? Data("{}".utf8)
+        return FleetWire.encode(WritersReport(repo: top, path: path, files: rows))
     }
 
     /// `GET /repo?path=`: a repository seen from its cards — its newest commits, each with the card
@@ -223,29 +225,27 @@ extension AppState {
         var isDir: ObjCBool = false
         _ = FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
         guard let repo = GitReader.shared.repo(at: isDir.boolValue ? path : (path as NSString).deletingLastPathComponent) else {
-            return Data(#"{"error":"not in a git repository"}"#.utf8)
+            return FleetWire.encode(RepoReport(error: "not in a git repository"))
         }
         let cards = cardsByTranscript(book)
         let commits: [GitCommit]
         if let sha {
-            guard let c = GitReader.shared.commit(repo, sha) else { return Data(#"{"error":"no such commit"}"#.utf8) }
+            guard let c = GitReader.shared.commit(repo, sha) else {
+                return FleetWire.encode(RepoReport(error: "no such commit"))
+            }
             commits = [c]
         } else {
             commits = GitReader.shared.log(repo, limit: limit) ?? []
         }
         let made = CommitLedger.conversations(of: commits.map(\.sha))
-        let list: [[String: Any]] = commits.map { c in
-            var row: [String: Any] = ["sha": c.sha, "committed": Int(c.committed.timeIntervalSince1970),
-                                      "author": c.author, "subject": c.subject]
-            if let t = made[c.sha] {
-                row["transcript"] = t
-                if let card = cardJSON(cards[t]) { row["card"] = card }
-            }
-            return row
+        let list: [FleetViewClient.CommitRow] = commits.map { c in
+            FleetViewClient.CommitRow(sha: c.sha, committed: Int(c.committed.timeIntervalSince1970),
+                      author: c.author, subject: c.subject,
+                      transcript: made[c.sha],
+                      card: made[c.sha].flatMap { cardRef(cards[$0]) })
         }
-        var body: [String: Any] = ["repo": repo.toplevel, "commits": list]
-        if sha == nil { body["uncommitted"] = writerRows(path: repo.toplevel, cards: cards).rows }
-        return (try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])) ?? Data("{}".utf8)
+        return FleetWire.encode(RepoReport(repo: repo.toplevel, commits: list,
+                                           uncommitted: sha == nil ? writerRows(path: repo.toplevel, cards: cards).rows : nil))
     }
 
     /// Each card's uncommitted files, the whole board at once: every file a card on it wrote, against

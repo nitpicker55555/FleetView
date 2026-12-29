@@ -27,6 +27,9 @@ enum FV {
     static var tmuxConf: URL { supportDir.appendingPathComponent("tmux.conf") }
     static var remoteLog: URL { supportDir.appendingPathComponent("remote.log") }
     static var webPortFile: URL { supportDir.appendingPathComponent("web-port") }   // fleetctl discovers the server here
+    /// Devices paired with this FleetView (the iPhone app): ids, names and token *hashes* — the
+    /// tokens themselves live only on the devices (FleetViewAuth.DeviceRegistry).
+    static var devicesFile: URL { supportDir.appendingPathComponent("devices.json") }
     /// Per-terminal "which agent session am I on" pointers, written by hook.sh (see HookInstaller).
     static var sessionsDir: URL { supportDir.appendingPathComponent("sessions", isDirectory: true) }
     static func sessionPointer(for termId: UUID) -> URL {
