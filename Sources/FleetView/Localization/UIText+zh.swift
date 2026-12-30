@@ -216,6 +216,7 @@ extension UIText {
         case .indexProgress(let a, let b, let c): return "索引 \(a)/\(b) · \(c) 条"
         case .searchNoSession: return "没有打开的会话"
         case .treeflowMissing: return "打开 Codex 会话需要 treeflow：\n"
+        case .treeflowUnusable: return "已安装的 treeflow 损坏或版本太旧，请重新安装：\n"
         case .updNotABundle(let a): return "自动更新只能在 FleetView.app 里运行，当前是：\(a)"
         case .updNotWritable(let a): return "没有写入权限：\(a)\n把 FleetView.app 放到 /Applications 或你的用户目录下再试。"
         case .updNoAsset: return "这个 release 没有附带 .zip，只能手动下载源码构建。"

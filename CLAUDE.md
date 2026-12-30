@@ -125,6 +125,11 @@ directory outside the repo when you have one.
   is run by the FleetView process itself — cron, interval, once, file change, a check command, or a
   fire from outside — and outlives every card. It runs its command with `zsh -lc` and no
   `FLEETVIEW_TERM_ID`, in the desktop app and headless alike.
+- **treeflow is required, and what counts is that it runs.** It opens Codex nodes
+  (`SearchOpen.planCodexNode`); the Claude side is ported to Swift. pipx leaves its launcher behind when the
+  package is gone, so ask `treeflow --version` (0.2.0+), never whether the file exists. When a CLI changes
+  its session format, treeflow needs the change as well as `CodexTree`. See
+  [`docs/问题与修复/2026-12-30-treeflow-broken-and-outdated.md`](docs/问题与修复/2026-12-30-treeflow-broken-and-outdated.md).
 - Two agent backends, two transcript formats: Claude
   `~/.claude/projects/<slug>/…` (branches via `parentUuid`), Codex
   `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` (branches via `forked_from_id`). Anything that

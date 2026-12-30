@@ -28,6 +28,7 @@ YYYY-MM-DD-<问题简述>.md
 
 | 日期 | 文档 | 状态 | 摘要 |
 |---|---|---|---|
+| 2026-12-30 | [Codex 的历史节点打不开：treeflow 只剩一个启动文件，而且版本太旧](2026-12-30-treeflow-broken-and-outdated.md) | 已修复（未部署） | treeflow 的源码目录没了，启动文件还在，FleetView 只查命令在不在；GitHub 上的版本也读不懂 Codex 的 `history_base` 和 `.jsonl.zst`。修复：treeflow 成为必要依赖，`--install` 检查它能不能运行，坏了就重装；打开失败时给出重装命令；格式适配在 treeflow 0.2.0 |
 | 2026-11-13 | [慢链路上网页打不开一张卡，延迟却只显示几百毫秒](2026-11-13-web-chat-slow-link.md) | 已修复（未部署） | 平板走 iPhone 热点时 Tailscale 只有 11–30 KB/s。聊天每 3 秒重下整个 150 条窗口（这张卡 296 KB，要 26 秒），每次都被页面的 12 秒总时限掐断；本机缓存又早被挤掉，所以永远打不开。另外 Claude 并行调用的结果被当成分支，调用永远显示运行中，有的卡网页停在几小时前。修复：gzip、按服务端给的锚点增量轮询、首屏 40 条、悬挂的并行结果挂回调用；第二轮加了 ETag/304、`/state` 和聊天的长轮询、连接复用、超时改为按静默计、工具输入输出展开时再取、徽标显示带宽。限速 11 KB/s 下从打不开到 2.4 秒出内容 |
 | 2026-11-11 | [从卡片里启动的 FleetView 把卡片身份传给了子进程](2026-11-11-inherited-card-env.md) | 已修复 | 在一张卡的 shell 里 `open` FleetView，它会继承这张卡的 `FLEETVIEW_TERM_ID` 和那个 Claude 会话的 `CLAUDECODE`/`CLAUDE_CODE_*`；之后旁问和 `/ask` 起的 `claude -p` 上报 hook 时用的是这张卡的身份，这张卡的提示行就显示成了 PM 旁问的开场白。修复：FleetView 启动第一步就把这些变量 `unsetenv` 掉（`TMUX` 保留，headless 更新要用） |
 | 2026-11-11 | [网页按 Esc 后，被打断的消息留在 agent 输入框里](2026-11-11-esc-returned-prompt.md) | 已修复 | Claude 一轮没回答就被打断时，会把这条提示放回自己的输入框；网页看不见这个输入框，下一条从网页发的消息会接在它后面一起提交（PM 收到过「帮我用threejs的ultrawater」）。修复：网页或 CLI 按 Esc 后、网页发消息前，检查输入框，里面是退回的提示就用 Ctrl-U 加退格清掉，再在网页输入框上方提示「已打断，这条没发出去」，可以一键放回 |

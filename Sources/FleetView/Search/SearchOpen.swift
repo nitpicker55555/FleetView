@@ -23,6 +23,7 @@ enum SearchOpen {
     enum OpenError: LocalizedError {
         case notClaudeProject(String)
         case treeflowMissing
+        case treeflowUnusable
         case treeflow(String)
         case noCwd(String)
 
@@ -32,8 +33,12 @@ enum SearchOpen {
             case .treeflowMissing:
                 // Say the command, not just the name: this is the only thing standing between the
                 // user and a Codex conversation opening, and it is one line.
-                return L(.treeflowMissing)
-                     + "pip3 install 'git+https://github.com/nitpicker55555/Agent-Treeflow.git'"
+                return L(.treeflowMissing) + "pipx install \(treeflowSource)"
+            case .treeflowUnusable:
+                // Not `pipx install --force`: with uv as its backend pipx 1.14 cannot replace a
+                // virtual environment that already exists, and fails the same way every time.
+                return L(.treeflowUnusable)
+                     + "pipx uninstall treeflow; pipx install \(treeflowSource)"
             case .treeflow(let m): return "treeflow: \(m)"
             // Name the file: every remaining way to reach this is a property of one transcript
             // (deleted, or never recorded a cwd anywhere), and without it the report is unactionable.
@@ -41,6 +46,8 @@ enum SearchOpen {
             }
         }
     }
+
+    private static let treeflowSource = "git+https://github.com/nitpicker55555/Agent-Treeflow.git"
 
     // MARK: - Entry point
 
@@ -188,20 +195,26 @@ enum SearchOpen {
         let rolloutId = String(node.split(separator: ":").first ?? "")
         let rollout = CodexTree.rolloutPath(ofRollout: rolloutId, roots: CodexSession.sessionRoots)
         let home = AgentHome.resuming(rollout, kind: .codex, subPool: subPool)
+        // Always said, not only for sub-pool: treeflow follows `CODEX_HOME` too, and one inherited
+        // from whatever shell started FleetView would send it somewhere else.
         var env: [String: String] = [:]
-        if home.viaSubPool,
-           let root = AgentHome.roots(.codex).first(where: { $0.homes.contains(home) }),
-           !root.homes.contains(.codex) {
+        if let root = AgentHome.roots(.codex).first(where: { $0.homes.contains(home) }) {
             env["CODEX_SESSIONS_DIR"] = root.url.path
         }
         // treeflow scopes Codex sessions by cwd and has no way to be told a session id directly,
         // so the project path is not optional here.
         let out = try run(tool, ["-p", cwd, "--codex", "resume", node, "--json"],
                           cwd: cwd, env: env)
-        guard let data = out.data(using: .utf8),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              var command = obj["command"] as? String else {
-            throw OpenError.treeflow(out.trimmingCharacters(in: .whitespacesAndNewlines))
+        let answer = (try? JSONSerialization.jsonObject(with: out.answer)) as? [String: Any]
+        guard let obj = answer, var command = obj["command"] as? String else {
+            // The command being on PATH says nothing about it running: pipx leaves its launcher
+            // behind when the package under it is gone, and every open then failed with the last
+            // line of a Python traceback. `--version` came with 0.2.0, the first version that
+            // reads what Codex writes now, so one question covers broken and too old.
+            guard (try? run(tool, ["--version"], cwd: cwd))?.ok == true else {
+                throw OpenError.treeflowUnusable
+            }
+            throw OpenError.treeflow(answer?["error"] as? String ?? out.complaint)
         }
         if home.viaSubPool, command.hasPrefix("codex ") {
             command = home.command + command.dropFirst("codex".count)
@@ -229,11 +242,11 @@ enum SearchOpen {
         return Tooling.find("treeflow")
     }
 
-    /// Is Codex opening available at all? Drives whether the UI offers the action.
-    static var codexOpenAvailable: Bool { treeflowPath() != nil }
-
+    /// stdout and stderr are kept apart: treeflow prints its notices to stderr, and one of those in
+    /// front of the JSON would make a good answer unreadable.
     private static func run(_ tool: String, _ args: [String], cwd: String,
-                            env: [String: String] = [:]) throws -> String {
+                            env: [String: String] = [:]) throws
+        -> (ok: Bool, answer: Data, complaint: String) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: tool)
         proc.arguments = args
@@ -241,14 +254,22 @@ enum SearchOpen {
         if !env.isEmpty {
             proc.environment = ProcessInfo.processInfo.environment.merging(env) { _, new in new }
         }
-        let pipe = Pipe()
+        let pipe = Pipe(), errors = Pipe()
         proc.standardOutput = pipe
-        proc.standardError = pipe
+        proc.standardError = errors
         do { try proc.run() } catch { throw OpenError.treeflow(error.localizedDescription) }
-        // Read before waiting: a full pipe buffer would deadlock the child.
+        // Read before waiting, and both at once: a full pipe buffer would deadlock the child.
+        var complaint = Data()
+        let reading = DispatchGroup()
+        DispatchQueue.global(qos: .userInitiated).async(group: reading) {
+            complaint = errors.fileHandleForReading.readDataToEndOfFile()
+        }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        reading.wait()
         proc.waitUntilExit()
-        return String(data: data, encoding: .utf8) ?? ""
+        let said = [complaint, data].map { String(decoding: $0, as: UTF8.self) }
+            .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return (proc.terminationStatus == 0, data, said)
     }
 
     private static func shellQuote(_ s: String) -> String {

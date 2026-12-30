@@ -20,7 +20,7 @@ FleetView 把多个 agent 会话放在同一个看板上，按项目分组。哪
 
 从历史节点继续时，FleetView 会优先恢复已有会话；如果需要新建分支，就生成一份包含该节点之前历史的会话文件，
 原始记录保持不变。Claude 的实现内置在应用中，移植自
-[treeflow](https://github.com/nitpicker55555/Agent-Treeflow) 的分支算法；从 Codex 历史节点继续则需要安装 treeflow。
+[treeflow](https://github.com/nitpicker55555/Agent-Treeflow) 的分支算法；从 Codex 历史节点继续则直接使用 treeflow，它是 FleetView 的必要依赖。
 
 按 **⌘K** 搜索本机的 Claude Code 和 Codex 对话记录，按 **Tab** 在看板终端、当前对话和全部历史之间切换搜索范围。
 把搜索结果拖到看板上，就能从对应位置继续对话。新卡片沿用这段对话原来所在卡片的名字；从较早的位置另开分支时，名字后面加 ` ⑂`。
@@ -108,8 +108,8 @@ FleetView 在 Mac 上提供 Web 仪表盘，通过局域网或 Tailscale 就能�
 - Claude Code 和／或 Codex CLI
 - 部署需要 `tmux`，用于在重启 FleetView 后保留终端会话。源码安装脚本 `--install` 会通过 Homebrew 自动补装，无法运行 tmux 时会停止部署。使用预编译版时，请在首次启动前执行 `brew install tmux`。
 - 远程终端访问还需要 `ttyd`（`brew install ttyd`）。
-- 从 Codex 历史节点继续对话需要 [treeflow](https://github.com/nitpicker55555/Agent-Treeflow)。
-  构建脚本会询问是否安装，Claude 的相关支持已内置。
+- 从 Codex 历史节点继续对话需要 [treeflow](https://github.com/nitpicker55555/Agent-Treeflow) 0.2.0 或更新版本。源码安装脚本 `--install` 会在它缺失或损坏时通过 pipx 自动安装，无法运行时会停止部署。使用预编译版时，请执行
+  `brew install pipx && pipx install git+https://github.com/nitpicker55555/Agent-Treeflow.git`。
 
 ## 安装
 

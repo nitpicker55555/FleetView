@@ -216,6 +216,7 @@ extension UIText {
         case .indexProgress(let a, let b, let c): return "Indexing \(a)/\(b) · \(c) messages"
         case .searchNoSession: return "No conversation is open"
         case .treeflowMissing: return "Opening a Codex conversation needs treeflow:\n"
+        case .treeflowUnusable: return "The installed treeflow is broken or too old. Reinstall it:\n"
         case .updNotABundle(let a): return "Self-update only works from FleetView.app; this is: \(a)"
         case .updNotWritable(let a): return "No write permission: \(a)\nMove FleetView.app to /Applications or your home folder and try again."
         case .updNoAsset: return "This release has no .zip attached; build it from source instead."

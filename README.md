@@ -26,7 +26,7 @@ Opening a past node leaves the original transcript intact. FleetView resumes an 
 where possible, or creates a new session file with the history leading up to that node. Claude
 support is built in, using a Swift port of
 [treeflow](https://github.com/nitpicker55555/Agent-Treeflow)'s branching logic. Opening past Codex
-nodes requires treeflow to be installed.
+nodes uses treeflow itself, which FleetView requires.
 
 Press **⌘K** to search local Claude Code and Codex history. **Tab** switches the scope between
 terminals on the board, the current conversation, and all history. Drag a search result onto the
@@ -133,8 +133,10 @@ file tray.
   The `--install` script installs it via Homebrew if missing and stops if tmux cannot run.
   For a prebuilt app, run `brew install tmux` before first launch.
 - Remote terminal access also requires `ttyd` (`brew install ttyd`).
-- [treeflow](https://github.com/nitpicker55555/Agent-Treeflow) for opening Codex conversations at a
-  past node. The build script offers to install it; Claude support is built in.
+- [treeflow](https://github.com/nitpicker55555/Agent-Treeflow) 0.2.0 or later, to open Codex
+  conversations at a past node. The `--install` script installs it via pipx if it is missing or
+  broken and stops if it cannot run. For a prebuilt app, run
+  `brew install pipx && pipx install git+https://github.com/nitpicker55555/Agent-Treeflow.git`.
 
 ## Install
 
