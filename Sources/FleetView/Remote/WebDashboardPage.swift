@@ -2506,6 +2506,7 @@ function stopChatPoll(drop=true){if(chatTimer){clearInterval(chatTimer);chatTime
 function dropChatWait(){ if(chatCtl){ chatCtl.abort(); chatCtl=null; } chatInflight=''; }
 const CHAT_WAIT=25;
 let chatTag='', chatCtl=null;
+let srvStatus='';                 // the card's status as the Mac last gave it: curInfo's may be markSent's guess
 /* ---------- the conversation as a list that grows ----------
    The poll answers the last 150 messages, each with `at`: the byte offset of its line in the
    transcript, which never changes as the file grows. That is what lets this list keep a message
@@ -2514,7 +2515,7 @@ let chatTag='', chatCtl=null;
    from an older FleetView: then the window is all there is, as before. */
 const CONV_MAX=2000;
 let convAll=[], convSrc='', convMore=null, olderBusy=false, olderFailed=false, convArch='';
-function convReset(){ convAll=[]; convSrc=''; convMore=null; olderBusy=false; olderFailed=false; chatTag=''; bodies.clear(); }
+function convReset(){ convAll=[]; convSrc=''; convMore=null; olderBusy=false; olderFailed=false; chatTag=''; srvStatus=''; bodies.clear(); }
 /* A removed card is read through the drawer's id; it has no terminal for `id` to name. */
 function convURL(id){
   return convArch?'/conversation?arch='+encodeURIComponent(convArch):'/conversation?id='+encodeURIComponent(id);
@@ -2847,7 +2848,16 @@ async function loadChat(){
     const r=await fetch(convURL(want)+convQuery()+'&slim=1'+(wait?'&wait='+wait:''),{cache:'no-store',signal:ctl.signal,
       headers:tag?{'If-None-Match':tag}:{},timeout:wait?(wait+15)*1000:undefined});
     if(want!==curId)return 0;
-    if(r.status===304){ chatFails=0; syncAt=Date.now(); return 0; }   // nothing new while it waited
+    if(r.status===304){                                              // nothing new while it waited
+      chatFails=0; syncAt=Date.now();
+      // Nothing new includes the status: 'running' was our guess, and what was sent started nothing.
+      if(sentAt&&performance.now()-sentAt>4000){
+        sentAt=0;
+        if(curInfo.status!==srvStatus){ curInfo.status=srvStatus; renderChat(convAll); renderInfo(curInfo); syncSendBtn(); }
+      }
+      sweepSent();
+      return 0;
+    }
     if(!r.ok)throw new Error('HTTP '+r.status);
     const tH=performance.now();
     const j=await r.json();
@@ -2856,6 +2866,7 @@ async function loadChat(){
     chatTag=r.headers.get('ETag')||'';
     chatFails=0; syncAt=Date.now();
     curInfo=j.info||{};
+    srvStatus=curInfo.status||'';
     if(sentAt){                       // hold 'running' until the hook catches up, then let go
       if(performance.now()-sentAt>4000||curInfo.status!=='idle') sentAt=0;
       else curInfo.status='working';
@@ -2872,6 +2883,7 @@ async function loadChat(){
       // renderChat has just gone to.
       if(!liveSeen&&(j.messages||[]).length){ liveSeen=true; pendingPos=null; if(pwOpen()&&!pwList.length) pwLoad(true); }
     }
+    sweepSent();
     renderInfo(curInfo);
     renderPerm(curInfo);
     syncSendBtn();
@@ -3015,6 +3027,7 @@ async function renderShell(){
   el.dataset.sig=sig;
   el.innerHTML=txt?'<pre class="shellout">'+esc(txt)+'</pre>'
                   :'<div id="chatnote">'+tr('shell.empty')+'</div>';
+  placeSent(el);                      // one that failed or got stuck must not vanish with the redraw
   if(nearBottom)el.scrollTop=el.scrollHeight;
   updateStickyPrompt();
 }
@@ -3528,9 +3541,10 @@ function renderChat(msgs,note){
   msgs=hideRewound(msgs);
   const el=document.getElementById('chat');
   chatMsgs=msgs;
-  if(!msgs.length){
+  if(!msgs.length){                    // the first thing said to a new agent waits here to be recorded
     el.dataset.sig='';
-    el.innerHTML='<div id="chatnote">'+esc(note||tr('chat.empty'))+'</div>';
+    el.innerHTML=outbox.some(o=>o.owner===curId)?'':'<div id="chatnote">'+esc(note||tr('chat.empty'))+'</div>';
+    placeSent(el);
     updateStickyPrompt();
     return;
   }
@@ -4121,7 +4135,8 @@ async function sendText(){
   ta.value='';autoGrow(ta);saveDraft();pendingPos=null;
   const o=showSent(t,owner);         // don't wait a round trip to acknowledge the send
   stickBottom=true; jumpLatest();    // follow your own message down, wherever you were reading
-  markSent();                       // the hook is a beat behind; don't sit on 'idle' meanwhile
+  // The hook is a beat behind; don't sit on 'idle' meanwhile. A shell or a /command starts no turn.
+  if(o.cmd!=='shell'&&o.cmd!=='slash') markSent(); else syncSendBtn();
   setTimeout(loadChat,400);
   deliver(o);
 }
@@ -4424,16 +4439,33 @@ document.getElementById('inputtext').addEventListener('paste',e=>{
    that needs you, and says so with a button. A failed send puts its text back in the box.
    A retry carries the same nonce as the first try, and the Mac answers a nonce it has already
    seen with the first outcome instead of typing again: a send whose answer was lost on the way back
-   would otherwise arrive twice. */
-let outbox=[];                    // {id, owner, text, flat, after, state, tries, node}
+   would otherwise arrive twice.
+   The card must also know when to leave, or it sits under the conversation for good (2026-12-30: of
+   566 sends in 40 days, 46 were never going to be in it). It leaves when its words turn up in the
+   conversation (reconcileSent). But what you type is not always a message: a command line in a
+   shell, `/model`, the "1" that answers a menu never get there (notAMessage), and those go shortly
+   after the Mac has typed them. Whatever is left over goes once the Mac says the agent is at rest
+   and the conversation still does not have it (sweepSent). */
+let outbox=[];                    // {id, owner, text, flat, src, base, had, ms, cmd, state, doneAt, tries, node}
 let lastGot={};                   // card → the position of the latest message of yours it received
 const SEND_RETRY=[1500,3000,6000,10000];
+const SENT_GRACE=10000, CMD_GRACE=3000;   // ms after delivery: a message nobody shows, a command
 const flatText=s=>s.replace(/\s+/g,' ').trim();
+const flatLines=s=>s.split('\n').map(flatText).filter(Boolean);
+const SLASH=/^\s*(\/[a-z][\w:.-]*)(?=\s|$)/i;    // `/model`, not `/Users/…/a.png look at this`
+/* What this text is when it is not something said to an agent: '' when it is. Mid-turn an agent
+   queues whatever it is sent, commands included, so there it is a message until it is picked up. */
+function notAMessage(text){
+  // By status, not by what is on screen: a card whose agent has quit still shows its conversation.
+  if(srvStatus==='shell'||srvStatus==='closed'||srvStatus==='exited') return 'shell';
+  if(/^\s*(\d{1,2}|[yn])\s*$/i.test(text)&&(((curInfo||{}).options||[]).length||srvStatus==='needsYou')) return 'menu';
+  return srvStatus!=='working'&&SLASH.test(text)?'slash':'';
+}
 function showSent(text,owner){
-  const last=convAll.length?convAll[convAll.length-1]:null;
   const o={id:Date.now().toString(36)+Math.random().toString(36).slice(2,8), owner, text,
-           flat:flatText(text), after:last&&typeof last.at==='number'?last.at:null,
-           state:'sending', tries:0, node:document.createElement('div')};
+           flat:flatText(text), src:convSrc, base:sentBase(), had:0, ms:Date.now(), cmd:notAMessage(text),
+           state:'sending', doneAt:0, tries:0, node:document.createElement('div')};
+  o.had=heardAt(o,convAll).length;
   o.node.className='msg user sending';
   o.node.dataset.oid=o.id;
   o.node.innerHTML='<div class="mtext md">'+md(text)+'</div><div class="sst"></div>';
@@ -4447,6 +4479,10 @@ function showSent(text,owner){
   return o;
 }
 function dropSent(o){ o.node.remove(); outbox=outbox.filter(x=>x!==o); }
+function delivered(o){
+  o.state='sent'; o.doneAt=Date.now(); paintSent(o);
+  if(o.cmd) setTimeout(()=>{ if(o.state==='sent') dropSent(o); },CMD_GRACE);
+}
 /* Symbols, not words, the way a messenger marks a message: a turning ring while it is on its way
    (amber while retrying), one check when the Mac has typed it and seen it submitted, two when it
    is in the conversation. A warning with ⏎ is "typed but not submitted", a cross with ↻ is "not
@@ -4482,9 +4518,9 @@ async function deliver(o){
       if(!outbox.includes(o)) return;
       if(!r.ok){ failSent(o); return; }                 // refused: sending it again will not help
       // An older Mac answers without `submit`: it was handed over, which is as far as it can say.
-      o.state=j.submit==='stuck'?'stuck':'sent';
-      if(o.state==='stuck'&&curId===o.owner){ sentAt=0; renderInfo(curInfo); }
-      paintSent(o);
+      if(j.submit!=='stuck'){ delivered(o); return; }
+      o.state='stuck'; paintSent(o);
+      if(curId===o.owner){ sentAt=0; renderInfo(curInfo); }
       return;
     }catch(e){
       if(!outbox.includes(o)) return;
@@ -4510,27 +4546,62 @@ function sentAction(b){
   if(!o) return;
   if(b.dataset.sact==='enter'){
     fetch('/key?id='+encodeURIComponent(o.owner)+'&k=Enter',{cache:'no-store'});
-    o.state='sent'; paintSent(o); markSent(); setTimeout(loadChat,600);
+    delivered(o); markSent(); setTimeout(loadChat,600);
   }else if(b.dataset.sact==='again'){
     const ta=document.getElementById('inputtext');
     if(curId===o.owner&&flatText(ta.value)===o.flat){ ta.value=''; autoGrow(ta); saveDraft(); syncSendBtn(); }
     o.state='sending'; o.tries=0; paintSent(o); markSent(); deliver(o);
   }
 }
+/* Where a new message of yours can turn up: from the prompts at the very end of the list on. Not only
+   after them — one written straight after another prompt, with no reply between, comes from the Mac as
+   part of that one, at ITS position ("[Request interrupted by user]" and what you said next). null:
+   nothing to go by. */
+function sentBase(){
+  let i=convAll.length-1;
+  while(i>0&&convAll[i].role==='user'&&convAll[i].kind==='text'&&
+        convAll[i-1].role==='user'&&convAll[i-1].kind==='text') i--;
+  return i>=0&&typeof convAll[i].at==='number'?convAll[i].at:null;
+}
+/* How many times `text` says what `o` does, line for line — whole lines, so "继续" is not found in
+   "请继续做". A command counts by the record the agent writes of it. The Mac cuts a prompt at 6,000
+   characters, so of a long one only the beginning is compared. */
+function timesSaid(o,text){
+  const cmd=SLASH.exec(o.text);
+  if(cmd) text=text.replace(/<command-name>\/?([^<]*)<\/command-name>/g,(m,c)=>'\n/'+c+'\n');
+  const cut=o.text.length>5000, want=flatLines(cut?o.text.slice(0,2000):o.text), have=flatLines(text);
+  let n=0;
+  for(let i=0;i+want.length<=have.length;i++){
+    if(!want.length||!want.every((w,k)=>have[i+k]===w||cut&&k===want.length-1&&have[i+k].startsWith(w))) continue;
+    n++; i+=want.length-1;
+  }
+  if(cmd&&!n&&flatLines(text).includes(cmd[1])) n=1;     // its arguments are recorded apart from it
+  return n;
+}
+/* The messages of the list that say what `o` does, once per time said. Positions only compare within
+   one session; after a /clear, or a card that started an agent since, the clock decides instead —
+   with room for the two clocks to disagree, and the last message always in, since what is merged into
+   it carries the time of its first part. */
+function heardAt(o,msgs){
+  if(o.src!==convSrc){ o.src=convSrc; o.base=null; o.had=0; }
+  const out=[];
+  msgs.forEach((m,i)=>{
+    if(m.role!=='user'||m.kind!=='text') return;
+    if(o.base!==null&&typeof m.at==='number'){ if(m.at<o.base) return; }
+    else if(i<msgs.length-1&&m.ts&&Date.parse(m.ts)<o.ms-120000) return;
+    for(let n=timesSaid(o,m.text||'');n>0;n--) out.push(i);
+  });
+  return out;
+}
 /* After every rebuild: a send that has reached the transcript gives way to the real message, which
-   is marked received; the rest go back under the conversation. Matched only against messages newer
-   than the conversation was when it was sent, so saying "继续" twice cannot be answered by the first. */
+   is marked received; the rest go back under the conversation. The times it had been said when it
+   was sent do not count, so saying "继续" twice cannot be answered by the first. */
 function reconcileSent(el,msgs){
-  const users=[];
-  msgs.forEach((m,i)=>{ if(m.role==='user'&&m.kind==='text') users.push(i); });
-  const taken=new Set();
   for(const o of outbox.filter(x=>x.owner===curId)){
-    const i=users.find(i=>!taken.has(i)&&(o.after===null||(msgs[i].at||0)>o.after)&&
-                          flatText(msgs[i].text||'')===o.flat);
-    // An older Mac sends no positions: then only its last prompt can be the one just sent.
-    const ok=i!==undefined&&(o.after!==null||i===users[users.length-1]);
-    if(!ok) continue;
-    taken.add(i);
+    const i=heardAt(o,msgs)[o.had];
+    if(i===undefined) continue;
+    // The same words sent again while these were on their way: this one is spoken for.
+    for(const x of outbox) if(x!==o&&x.owner===o.owner&&x.flat===o.flat&&heardAt(x,msgs).includes(i)) x.had++;
     if(typeof msgs[i].at==='number') lastGot[o.owner]=msgs[i].at;
     dropSent(o);
   }
@@ -4539,8 +4610,21 @@ function reconcileSent(el,msgs){
     if(m.at!==got||!nodes[i]) return;
     nodes[i].insertAdjacentHTML('beforeend','<div class="sst ok" data-st="got" title="'+tr('send.got')+'" aria-label="'+tr('send.got')+'">'+ic('check-check','s12')+'</div>');
   });
+  placeSent(el);
+}
+function placeSent(el){
   const bar=el.querySelector('.runbar');
   for(const o of outbox) if(o.owner===curId) bar?el.insertBefore(o.node,bar):el.appendChild(o.node);
+}
+/* On every answer from the Mac: what it typed a while ago, that is still not in the conversation with
+   the agent at rest, is not going to be — an answer to a menu we did not know was up, text the agent
+   took for something else. Only on an answer, never on a timer: with the line down, the last known
+   status says nothing. A working agent may still hold it in its queue, and one with a menu up too. */
+function sweepSent(){
+  const rest=['idle','shell','closed','exited'].includes(srvStatus)||
+             srvStatus==='needsYou'&&!((curInfo||{}).options||[]).length;
+  if(!rest) return;
+  for(const o of outbox) if(o.owner===curId&&o.state==='sent'&&Date.now()-o.doneAt>=SENT_GRACE) dropSent(o);
 }
 /* Show 'running' the moment a prompt goes out, and hold it briefly: the status comes from a hook
    that fires a little after the keystrokes land, so an immediate poll still reports idle. */
