@@ -75,7 +75,7 @@ project-manager ls        # or:  python3 ~/PycharmProjects/FleetView/scripts/pro
 | `project-manager notes [-f Q] [-p]` | The sidebar Notes list — also the web dashboard's quick-command chips. `-f` filters, `-p` prints raw text for copying |
 | `project-manager notes add <text…>` | Append a note (newlines and quotes survive; use single quotes in zsh) |
 | `project-manager notes rm <note>` | Delete a note, selected by its number, id prefix, or a text substring. It prints the note back — that's the only undo |
-| `project-manager peers [--ports P] [--timeout S]` | Scan your subnets and online Tailscale peers; list every FleetView instance with its URL (for `-u`) |
+| `project-manager peers [--ports P] [--timeout S]` | Scan your subnets and online Tailscale peers; list every FleetView instance once, with its URL (for `-u`) — the LAN one when it has both, the others as `also at` |
 | `project-manager projects [-n N] [--days D] [-a]` | **History L0**: projects by last activity, 2 lines each — this Mac's, or with `-u` that machine's. `-a` adds scratch dirs and non-interactive runs |
 | `project-manager history [<project>] [-n N] [-a]` | **History L1**: a project's conversations — title, span, turns, transcript path (default: your own project) |
 | `project-manager session <id> [--all]` | **History L2**: one conversation, one line per turn, plus how it ended and how to resume it |
