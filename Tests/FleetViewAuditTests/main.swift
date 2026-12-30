@@ -41,6 +41,7 @@ let suites: [(String, [Test])] = [
     ]),
     suite("Agent adapters — reports", AgentReportTests.self, [
         ("herdr's dialect", AgentReportTests.testHerdrsDialect),
+        ("lumopaw, as recorded", AgentReportTests.testLumopawAsRecorded),
         ("our own dialect", AgentReportTests.testOurOwnDialect),
         ("the rest of herdr's", AgentReportTests.testTheRestOfHerdr),
         ("refusals say why", AgentReportTests.testRefusals),

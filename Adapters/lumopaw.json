@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "id": "lumopaw",
+  "name": "Lumopaw",
+  "commands": ["lumopaw-cli", "lumopaw", "mono-agent-cli"],
+  "reports": "herdr",
+  "resume": ["lumopaw-cli", "--project={cwd}", "--session={session}"],
+  "color": { "light": "#1F6B5C", "dark": "#97F3DC" }
+}

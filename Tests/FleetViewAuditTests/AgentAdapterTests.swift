@@ -212,6 +212,24 @@ final class AgentReportTests: FileTestCase {
         XCTAssertNil(gone.state)
     }
 
+    /// Recorded from lumopaw 0.1.0 (`lumopaw-cli --demo`), folder shortened.
+    func testLumopawAsRecorded() throws {
+        let head = ["pane", "report-agent", card, "--source", "lumopaw", "--agent", "lumopaw", "--seq"]
+        let tail = ["--agent-session-id=048555a051ba", "--", "lumopaw-cli", "--project=/tmp/proj", "--session=048555a051ba", "--demo"]
+        let working = try XCTUnwrap(parse(head + ["1798607850843085000", "--state", "working"] + tail))
+        XCTAssertEqual(working.term.uuidString, card)
+        XCTAssertEqual(working.agent, "lumopaw")
+        XCTAssertEqual(working.state, .working)
+        XCTAssertEqual(working.seq, 1_798_607_850_843_085_000)
+        XCTAssertEqual(working.session, "048555a051ba")
+        XCTAssertEqual(working.resume, ["lumopaw-cli", "--project=/tmp/proj", "--session=048555a051ba", "--demo"])
+        let gone = try XCTUnwrap(parse(["pane", "release-agent", card, "--source", "lumopaw", "--agent", "lumopaw", "--seq", "1798607990000000000"]))
+        XCTAssertTrue(gone.released)
+        // What its adapter would type is what it asks for itself, without the options of that one start.
+        XCTAssertEqual(ShippedAdapterTests.catalog["lumopaw"]?.resumeArgv(session: "048555a051ba", cwd: "/tmp/proj"),
+                       working.resume?.filter { $0 != "--demo" })
+    }
+
     func testOurOwnDialect() throws {
         let r = try XCTUnwrap(parse(["report", "--agent", "kite", "--state=working", "--session", "s/1", "--prompt", "two\nlines", "--", "kite", "-r", "s/1"]))
         XCTAssertEqual([r.agent, r.source, r.session, r.prompt], ["kite", "kite", "s/1", "two\nlines"])
