@@ -1,5 +1,6 @@
 import FleetViewFiles
 import AppKit
+import FleetViewAgents
 import FleetViewAudit
 import SwiftUI
 
@@ -124,6 +125,8 @@ final class AppState: ObservableObject {
 
     /// FleetView's project manager: the card kept running in the column at the board's right edge.
     let pm = PMCoordinator()
+    /// Cards whose agent is neither Claude nor Codex but one with an adapter.
+    let adapters = AdapterCoordinator()
     /// Prompts an Escape cut off before they were answered, taken back out of the agent's composer
     /// (`RemoteServer.reclaimComposer`) and offered to the web's composer instead. Until the card's
     /// next prompt, or ten minutes.
@@ -615,6 +618,7 @@ final class AppState: ObservableObject {
             Task { @MainActor in
                 self?.refreshPanel()
                 self?.refreshCodexStatus()
+                self?.adapters.tick()
             }
         }
         RunLoop.main.add(t, forMode: .common)   // keep ticking during menu tracking / scrolling
@@ -867,9 +871,10 @@ final class AppState: ObservableObject {
             return t                   // keep transcriptPath so we can rebuild the token curve
         }
         clusters = p.clusters
-        // Rows without a transcript predate the rule that stopped recording shell-only cards.
+        // Rows without a transcript predate the rule that stopped recording shell-only cards — but
+        // for an adapter's, which has none and is resumed by its session.
         // Dropped on the way in rather than filtered forever, so the stored file converges too.
-        terminalArchive = loadArchive(carried: p.terminalArchive).filter { $0.transcriptPath != nil }
+        terminalArchive = loadArchive(carried: p.terminalArchive).filter { $0.transcriptPath != nil || $0.adapted?.session != nil }
         // Re-attach rows written before the path was recorded. Their project id may already be
         // dead — closing and reopening a folder mints a new one — so they are matched by the
         // deepest project their terminal's cwd sits inside, which is where that terminal ran.
@@ -1202,14 +1207,20 @@ final class AppState: ObservableObject {
     func reopenTerminal(_ id: UUID, resuming conversation: String? = nil) {
         if controllers[id] != nil { raiseTerminal(id); return }
         guard let idx = terminals.firstIndex(where: { $0.id == id }) else { return }
-        if let conversation { terminals[idx].transcriptPath = conversation }
+        if let conversation {
+            terminals[idx].transcriptPath = conversation
+            terminals[idx].adapted = nil        // Claude's or Codex's again, whoever ran here last
+        }
         let t = terminals[idx]
-        let resumeFrom = remote.sessionExists(id) ? nil : (conversation ?? lastSessionFile(for: t))
+        let live = remote.sessionExists(id)
+        let resumeFrom = live ? nil : (conversation ?? lastSessionFile(for: t))
+        let adapterLine = live ? nil : adapters.resumeLine(t)
         enterStatus(.shell, at: idx)
         // Suppress the automatic `claude` only when there is something to resume — otherwise a
         // terminal that never ran an agent would come back as a bare shell.
-        openWindow(for: t, autoRun: resumeFrom == nil ? nil : false)
+        openWindow(for: t, autoRun: resumeFrom == nil && adapterLine == nil ? nil : false)
         if let path = resumeFrom { resumeSession(t, transcript: path) }
+        else if let adapterLine { typeIntoTerminal(id, adapterLine, after: 1.4) }
         save()
     }
 
@@ -1219,6 +1230,7 @@ final class AppState: ObservableObject {
     /// the cwd, which is a fine guess for a *live* terminal and a bad one here — for a closed card
     /// it is as likely to be a conversation some other terminal started since.
     func lastSessionFile(for t: TerminalSession) -> String? {
+        if t.adapted != nil { return nil }
         if t.agentKind == .codex {
             if let path = t.transcriptPath, AgentHome.isCodex(path),
                FileManager.default.fileExists(atPath: path) { return path }
@@ -1370,16 +1382,20 @@ final class AppState: ObservableObject {
             if let moved { terminals[idx].transcriptPath = moved }
 
             let resumeFrom = moved ?? transcript
+            // An adapter's conversation stays in the folder it was in, and is resumed there: only its
+            // CLI knows how it is filed. So this is asked after the card has its new folder.
+            let adapterLine = adapters.resumeLine(terminals[idx])
             // Reopened even when the card was already closed: the drag said this work belongs over
             // there, and a card that answers by staying dark gives no sign the conversation
             // survived the trip. Nothing to reopen for a card that never ran anything.
-            let reopen = live || resumeFrom != nil
+            let reopen = live || resumeFrom != nil || adapterLine != nil
             enterStatus(reopen ? .shell : .closed, at: idx)
             pruneClusters()
             save()
             guard reopen else { return }
 
-            openWindow(for: terminals[idx], autoRun: resumeFrom == nil ? nil : false)
+            openWindow(for: terminals[idx], autoRun: resumeFrom == nil && adapterLine == nil ? nil : false)
+            if let adapterLine { typeIntoTerminal(id, adapterLine, after: 1.4) }
             if let resumeFrom {
                 // Pin the new folder only where it is true. Codex resumes from anywhere, so the
                 // move is the newer statement of where this work belongs. Claude resolves against
@@ -1561,7 +1577,7 @@ final class AppState: ObservableObject {
             if let i = terminals.firstIndex(where: { $0.id == t.id }) {
                 // A reconnected agent is most likely idle (waiting); a plain shell shows as shell.
                 // Live hook events refine this within a turn.
-                enterStatus(t.agentKind != .unknown ? .idle : .shell, at: i)
+                enterStatus(t.hasAgent ? .idle : .shell, at: i)
             }
             reattached += 1
         }
@@ -1594,6 +1610,13 @@ final class AppState: ObservableObject {
                 terminals[idx].subPool = src.subPool
             }
             typeIntoTerminal(newT.id, cmd, after: 1.4)
+            return
+        }
+
+        if !blank, let line = adapters.forkLine(src) {
+            guard let newT = newTerminal(projectId: src.projectId, name: src.name + " ⑂",
+                                         clusterId: clusterId, autoRunClaude: false) else { return }
+            typeIntoTerminal(newT.id, line, after: 1.4)
             return
         }
 
@@ -1700,6 +1723,7 @@ final class AppState: ObservableObject {
         lastParsedTranscriptSize[id] = nil
         lastTokenRefreshAt[id] = nil
         agentStarted[id] = nil
+        adapters.forget(id)
         pruneClusters()
         save()
     }
@@ -1714,7 +1738,9 @@ final class AppState: ObservableObject {
         // A card that only ever held a shell has nothing to come back to — no transcript, nothing
         // to resume, nothing to read. Keeping those rows would fill the drawer with entries whose
         // only possible answer is "shell only", and push out the ones you would actually reopen.
-        guard let transcript = t.transcriptPath ?? lastSessionFile(for: t) else { return }
+        // An adapter's card has its session instead, and `project-manager restore` can use that.
+        let transcript = t.transcriptPath ?? lastSessionFile(for: t)
+        guard transcript != nil || t.adapted?.session != nil else { return }
         let entry = TerminalArchive(id: t.id, projectId: t.projectId,
                                     projectPath: project(t.projectId)?.path,
                                     name: t.name, cwd: t.cwd,
@@ -1722,7 +1748,7 @@ final class AppState: ObservableObject {
                                     sessionId: t.sessionId,
                                     transcriptPath: transcript,
                                     newTokens: t.newTokens, lastPrompt: t.lastPrompt,
-                                    removedAt: Date(), subPool: t.subPool,
+                                    removedAt: Date(), subPool: t.subPool, adapted: t.adapted,
                                     lastActivity: t.lastActivity)
         terminalArchive.removeAll { $0.id == t.id }
         terminalArchive.insert(entry, at: 0)          // newest first, which is how it is read
@@ -2309,6 +2335,8 @@ final class AppState: ObservableObject {
             agentStarted[id] = nil
             codexProgress[id] = nil
             codexScreenApproval.remove(id)
+            adapters.stopped(id)
+            if s != .shell { adapters.closed(id) }
         }
         switch s {
         case .working:
@@ -2379,7 +2407,8 @@ final class AppState: ObservableObject {
     func handleInterrupt(_ id: UUID) {
         guard let idx = terminals.firstIndex(where: { $0.id == id }) else { return }
         terminals[idx].lastActivity = Date()   // pressing Esc is a real interaction
-        guard terminals[idx].status == .working else { return }
+        // Whether Escape interrupts is up to the CLI; one with an adapter says so itself.
+        guard terminals[idx].status == .working, terminals[idx].adapted == nil else { return }
         enterStatus(.idle, at: idx)
         save()
     }
@@ -2388,6 +2417,7 @@ final class AppState: ObservableObject {
     func handleHookEvent(_ ev: EventWatcher.Event) {
         guard let uid = UUID(uuidString: ev.term),
               let idx = terminals.firstIndex(where: { $0.id == uid }) else { return }
+        if adapters.intercepts(ev, at: idx) { return }
         // A Codex multi-agent worker is a thread inside this terminal's own codex process, so it
         // inherits FLEETVIEW_TERM_ID and its hooks arrive as this terminal's — carrying the
         // conversation's session_id but the WORKER's rollout as transcript_path. Only that
@@ -2403,13 +2433,21 @@ final class AppState: ObservableObject {
         if !worker { pm.hookEvent(ev, terminal: uid) }      // the PM's transcript copy
     }
 
+    /// An agent CLI with an adapter spoke (delivered by EventWatcher).
+    func handleAgentReport(_ r: AgentReport) {
+        guard let t = terminals.first(where: { $0.id == r.term }) else { return }
+        AuditContext.with(AuditActor(kind: .agent, id: r.session ?? t.adapted?.session, name: t.name, agentKind: r.agent)) {
+            adapters.report(r)
+        }
+    }
+
     /// A hook fired → real agent/shell activity in this terminal. Written at a 5s granularity,
     /// because a normal write to `terminals` publishes and a fresh Date is never value-equal. Doing it on
     /// every event re-rendered the WHOLE board, and PreToolUse/PostToolUse arrive in bursts many
     /// times a second (they are ~95% of the event log). Nothing displays it more finely than
     /// that — the card's age label is in whole minutes. And put on the board with the other live
     /// figures (`queueLive`), not on its own.
-    private func noteHookActivity(at idx: Int) {
+    func noteHookActivity(at idx: Int) {
         let now = Date()
         let id = terminals[idx].id
         if (pendingActivity[id] ?? terminals[idx].lastActivity).map({ now.timeIntervalSince($0) >= 5 }) ?? true {
@@ -2510,6 +2548,7 @@ final class AppState: ObservableObject {
             if let home = ev.reporter {
                 if terminals[idx].agentKind != home.kind { terminals[idx].agentKind = home.kind }
                 if terminals[idx].subPool != home.viaSubPool { terminals[idx].subPool = home.viaSubPool }
+                if terminals[idx].adapted != nil { terminals[idx].adapted = nil }
             }
         }
 
@@ -2587,6 +2626,7 @@ final class AppState: ObservableObject {
                 if home.kind == .codex {
                     terminals[idx].agentKind = .codex
                     terminals[idx].subPool = home.viaSubPool
+                    terminals[idx].adapted = nil
                     enterStatus(.idle, at: idx)
                     break
                 }
@@ -2893,7 +2933,7 @@ final class AppState: ObservableObject {
             if k == "Escape" || k == "C-c" { handleInterrupt(id) }
             // Claude gives a prompt it was interrupted on before answering back to its composer,
             // where the web cannot see it and the next message would be typed on the end of it.
-            if k == "Escape", let prompt = terminals.first(where: { $0.id == id })?.lastPrompt, !prompt.isEmpty {
+            if k == "Escape", let t = terminals.first(where: { $0.id == id }), t.adapted == nil, case let prompt = t.lastPrompt, !prompt.isEmpty {
                 remote.reclaimComposer(id, prompt: prompt) { text in
                     guard let text else { return }
                     // The prompt as sent, unless more had been typed after it (a message sent on top
@@ -2967,6 +3007,8 @@ final class AppState: ObservableObject {
             let (status, body) = restoreConversation(path: path, sid: sid)
             return (status, "application/json",
                     (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8))
+        case "/adapters":
+            return ("200 OK", "application/json", adapters.listing())
         case "/favicon.ico":
             // Answer once instead of 404-ing forever: browsers ask unprompted and keep retrying.
             return ("204 No Content", "image/x-icon", Data())
@@ -3067,7 +3109,7 @@ final class AppState: ObservableObject {
     /// share a project directory, so "newest file in this cwd" would show a brand-new terminal the
     /// conversation belonging to a completely different one.
     func transcriptPath(for id: UUID) -> String? {
-        guard let t = terminals.first(where: { $0.id == id }) else { return nil }
+        guard let t = terminals.first(where: { $0.id == id }), t.adapted == nil else { return nil }
         // A single resolver binds the card off the main thread. Guessing a second time
         // here used to make the web chat differ from the card and the resume target.
         if t.agentKind == .codex {
@@ -3126,7 +3168,8 @@ final class AppState: ObservableObject {
     /// dir that is deleted when the session ends — read back as is, every `sp-claude` card would
     /// lose its conversation the moment its agent exited.
     func hookSessionPath(for id: UUID) -> String? {
-        guard let data = try? Data(contentsOf: FV.sessionPointer(for: id)),
+        // The pointer is from before the adapter's agent, or from a Claude that agent ran.
+        guard terminals.first(where: { $0.id == id })?.adapted == nil, let data = try? Data(contentsOf: FV.sessionPointer(for: id)),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let reported = obj["transcript_path"] as? String else { return nil }
         let path = AgentHome.canonical(reported)
@@ -3145,7 +3188,7 @@ final class AppState: ObservableObject {
     /// The Claude session this terminal's hook last named, whether or not its file exists yet —
     /// Claude creates it with the first message, well after SessionStart reports it.
     func reportedSessionPath(for id: UUID) -> String? {
-        guard let data = try? Data(contentsOf: FV.sessionPointer(for: id)),
+        guard terminals.first(where: { $0.id == id })?.adapted == nil, let data = try? Data(contentsOf: FV.sessionPointer(for: id)),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let reported = obj["transcript_path"] as? String else { return nil }
         let path = AgentHome.canonical(reported)
@@ -3162,7 +3205,9 @@ final class AppState: ObservableObject {
     /// here; only `wait=1` passes `done`, to hear whether the prompt actually submitted.
     func webType(_ id: UUID, text: String, enter: Bool,
                  done: (@Sendable (Submit.Outcome) -> Void)? = nil) {
-        let prompt = terminals.first(where: { $0.id == id })?.lastPrompt ?? ""
+        // Clearing is Claude's habit undone; what the keys for it do in another CLI is anyone's guess.
+        let prompt = terminals.first(where: { $0.id == id }).flatMap { $0.adapted == nil ? $0.lastPrompt : nil } ?? ""
+        if enter { adapters.sent(text, to: id) }
         remote.sendText(id, text: text, enter: enter, clearingReturned: prompt, onCleared: { cleared in
             let back = Submit.squeeze(cleared).count > Submit.squeeze(prompt).count + 1 ? AppState.unwrap(cleared) : prompt
             Task { @MainActor [weak self] in
@@ -3180,6 +3225,7 @@ final class AppState: ObservableObject {
                    done: @escaping @Sendable (Rewind.Outcome) -> Void) {
         guard let t = terminals.first(where: { $0.id == id }) else { done(.failed("noTerminal")); return }
         guard t.status == .idle else { done(.failed(t.status == .working ? "busy" : "notIdle")); return }
+        guard t.adapted == nil else { done(.failed("notFound")); return }      // no list of its own to work
         let codex = t.agentKind == .codex
             || (t.agentKind == .unknown && transcriptPath(for: id).map(AgentHome.isCodex) == true)
         remote.rewind(id, agent: codex ? .codex : .claude, prompt: prompt, nth: nth, done: done)
@@ -3283,7 +3329,7 @@ final class AppState: ObservableObject {
             let trig = triggers(for: t)
             return WebSnapshot.Term(id: t.id.uuidString, name: t.name, projectId: t.projectId.uuidString,
                              clusterId: t.clusterId?.uuidString, status: t.status.rawValue,
-                             statusLabel: t.status.apiLabel, agent: t.agentKind.label,
+                             statusLabel: t.status.apiLabel, agent: t.agentId,
                              prompt: t.lastPrompt, tokens: t.newTokens,
                              canOpen: live.contains(RemoteServer.sessionName(for: t.id)),  // authoritative: only if THIS instance has the session
                              done: t.subtaskDone,
@@ -3322,7 +3368,19 @@ final class AppState: ObservableObject {
             dark: Theme.isDark,
             seed: ThemeStore.hex(ThemeStore.shared.seed),
             machine: .current(port: web.port),
-            pm: pmInfo)
+            pm: pmInfo,
+            agents: webAgents)
+    }
+
+    /// Names and colours for the agents on the board that the page has no mark of its own for.
+    private var webAgents: [String: WebSnapshot.Agent]? {
+        let ids = Set(terminals.compactMap { $0.adapted?.id })
+        guard !ids.isEmpty else { return nil }
+        return Dictionary(uniqueKeysWithValues: ids.map { id in
+            let a = adapters.catalog[id]
+            return (id, WebSnapshot.Agent(name: adapters.catalog.name(of: id), light: a?.color?.light, dark: a?.color?.dark,
+                                          icon: a?.icon))
+        })
     }
 
     /// Start (or reuse) a web terminal for an open session and return its URL (nil if not attachable).
@@ -3556,7 +3614,7 @@ final class AppState: ObservableObject {
                                            port: hookPort, tmux: spec, remote: remote) else { return }
         adopt(stand, for: id)
         terminals[idx].windowHidden = Headless.active ? nil : true
-        enterStatus(existed && t.agentKind != .unknown ? .idle : .shell, at: idx)
+        enterStatus(existed && t.hasAgent ? .idle : .shell, at: idx)
         if !existed {
             if let path = resumeFrom { resumeSession(terminals[idx], transcript: path) }
             else { typeIntoTerminal(id, freshCommand, after: 1.2) }
@@ -3767,6 +3825,7 @@ extension AppState {
     /// comes back under its own name, id and project), and failing those a new card in the folder
     /// the conversation ran in. A Codex worker id restores the conversation the worker belongs to.
     func restoreConversation(_ raw: String) -> (status: String, body: [String: Any]) {
+        if let done = restoreAdapted(raw.trimmingCharacters(in: .whitespacesAndNewlines)) { return done }
         let wanted = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard wanted.count >= 8, wanted.allSatisfy({ $0.isHexDigit || $0 == "-" }) else {
             return ("400 Bad Request", ["error": "give a session id: a uuid, or at least its first 8 characters"])
@@ -3782,6 +3841,51 @@ extension AppState {
             path = p; sid = s
         }
         return restoreConversation(path: path, sid: sid)
+    }
+
+    /// The same for the session of an agent with an adapter, from the cards that have held it: the
+    /// board's, then the removed ones. There is no folder of its conversations to look through. nil
+    /// when no card knows the session, which then may be Claude's or Codex's.
+    private func restoreAdapted(_ wanted: String) -> (status: String, body: [String: Any])? {
+        guard wanted.count >= 8 else { return nil }
+        func holds(_ a: AdaptedAgent?) -> Bool { a?.session?.hasPrefix(wanted) == true }
+        func done(_ action: String, _ id: UUID) -> (status: String, body: [String: Any]) {
+            let t = terminals.first { $0.id == id }
+            audit.emit("fleetview.terminal.restored", categories: ["process"],
+                       message: "\(action) \"\(t?.name ?? "?")\" — \(t?.agentId ?? "") session \(wanted)",
+                       target: auditTarget(terminal: id), data: ["restore.action": .string(action)])
+            return ("200 OK", ["ok": true, "action": action, "id": id.uuidString, "name": t?.name ?? "",
+                               "project": project(t?.projectId)?.name ?? "", "agent": t?.agentId ?? "",
+                               "session": t?.adapted?.session ?? wanted, "transcript": ""])
+        }
+        let held = Set((terminals.map(\.adapted) + terminalArchive.map(\.adapted)).filter(holds).compactMap { $0?.session })
+        guard !held.isEmpty else { return nil }
+        guard held.count == 1 else {
+            return ("409 Conflict", ["error": "\(wanted) matches \(held.count) conversations; give more of the id", "matches": held.sorted()])
+        }
+        if let t = terminals.first(where: { holds($0.adapted) }) {
+            if t.status.isOpen { return done("already_open", t.id) }
+            if let dead = controllers.removeValue(forKey: t.id) {       // see `gone`, below
+                dead.onClose = nil
+                dead.closeWindow()
+                if !remote.sessionExists(t.id) { remote.stop(t.id) }
+            }
+            reopenTerminal(t.id)
+            return done("reopened", t.id)
+        }
+        guard let row = terminalArchive.first(where: { holds($0.adapted) }),
+              let pid = boardProject(containing: row.projectPath ?? row.cwd),
+              let t = newTerminal(projectId: pid, name: row.name, id: terminals.contains { $0.id == row.id } ? nil : row.id,
+                                  cwd: FileManager.default.fileExists(atPath: row.cwd) ? row.cwd : nil),
+              let i = terminals.firstIndex(where: { $0.id == t.id }) else {
+            return ("500 Internal Server Error", ["error": "could not open a terminal for \(wanted)"])
+        }
+        terminals[i].adapted = row.adapted
+        terminals[i].lastPrompt = row.lastPrompt
+        if let line = adapters.resumeLine(terminals[i]) { typeIntoTerminal(t.id, line, after: 1.4) }
+        terminalArchive.removeAll { holds($0.adapted) }
+        save()
+        return done("restored", t.id)
     }
 
     /// The same, for a conversation whose file is already known — a search result's "resume at
@@ -3823,6 +3927,7 @@ extension AppState {
             terminals[i].transcriptPath = path
             terminals[i].agentKind = kind ?? (codex ? .codex : .claude)
             terminals[i].subPool = subPool
+            terminals[i].adapted = nil
             if let lastPrompt, !lastPrompt.isEmpty { terminals[i].lastPrompt = lastPrompt }
             else { loadLatestPrompt(termId: id, path: path) }
             resumeSession(terminals[i], transcript: path)

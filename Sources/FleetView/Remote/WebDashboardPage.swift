@@ -145,6 +145,8 @@ enum WebDashboardPage {
   svg.ag{width:13px;height:13px;flex:none;display:block;overflow:visible}
   .ag.claude{color:var(--claude)}
   .ag.codex{color:var(--codex)}
+  .ag.adapter{color:var(--ad,var(--codex))}
+  html.light .ag.adapter{color:var(--al,var(--codex))}
   #panel{display:none;position:relative;border-bottom:1px solid var(--outlineVariant);background:var(--bg)}
   #panel.show{display:block}
   #panelframe{width:100%;height:240px;border:0;display:block;background:var(--bg)}
@@ -1587,7 +1589,7 @@ const I18N={
     'drag.drop':'松开：{action}',
     'drop.join':'松开：加入「{name}」','drop.groupWith':'松开：和「{name}」组成一组',
     'drop.leave':'松开：移出「{name}」','drop.moveTo':'松开：移到「{name}」','drop.group':'分组',
-    'drop.noteWorking':'agent 正在跑，会被打断后带着记录重开','drop.noteCodex':'Codex 记录按日期存放，不用搬；会在新项目里重新打开',
+    'drop.noteWorking':'agent 正在跑，会被打断后带着记录重开','drop.noteCodex':'Codex 记录按日期存放，不用搬；会在新项目里重新打开','drop.noteAdapter':'对话留在原来的文件夹；会在新项目里重新打开',
     'drop.noteNoHistory':'还没有对话记录，只是换个项目','drop.noteMove':'对话记录一起搬过去，然后重新打开这段对话','prompt.rename':'重命名终端',
     'toast.openOnMac':'先在 Mac 上打开这个终端','toast.gone':'这个终端已经不在看板上了',
     'toast.notOpen':'这个终端现在没有在 Mac 上打开',
@@ -1743,7 +1745,7 @@ const I18N={
     'drag.drop':'Drop: {action}',
     'drop.join':'Release to join “{name}”','drop.groupWith':'Release to group with “{name}”',
     'drop.leave':'Release to leave “{name}”','drop.moveTo':'Release to move to “{name}”','drop.group':'Group',
-    'drop.noteWorking':'The agent is running; it will be interrupted and reopened with its history','drop.noteCodex':'Codex files history by date, so nothing moves; it reopens in the new project',
+    'drop.noteWorking':'The agent is running; it will be interrupted and reopened with its history','drop.noteCodex':'Codex files history by date, so nothing moves; it reopens in the new project','drop.noteAdapter':'The conversation stays in its folder; it reopens in the new project',
     'drop.noteNoHistory':'No conversation yet; it just changes project','drop.noteMove':'The conversation moves with it and is reopened there','prompt.rename':'Rename terminal',
     'toast.openOnMac':'Open this terminal on the Mac first','toast.gone':'This terminal is no longer on the board',
     'toast.notOpen':'This terminal isn’t open on the Mac right now',
@@ -2021,8 +2023,22 @@ const AGENT={
   claude:'<path d="M1.1 8h13.8M8 1.1v13.8M3.12 3.12l9.76 9.76M12.88 3.12l-9.76 9.76" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/>',
   codex:'<path d="M8 1.1l5.98 3.45v6.9L8 14.9l-5.98-3.45v-6.9Z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><circle cx="8" cy="8" r="1.8" fill="currentColor"/>'
 };
+/* An agent with an adapter: the icon it brings (one filled path on a 24×24 grid) or its initial in a box,
+   in the colour the adapter gives, or plain ink (/state's `agents`). The desktop draws the same
+   (AdapterMark). */
+function adapterMark(a){
+  const d=((state||{}).agents||{})[a]; if(!d) return '';
+  const n=esc(d.name).replace(/"/g,'&quot;'), hex=/^#[0-9a-f]{6}$/i;
+  const ink=hex.test(d.dark||'')&&hex.test(d.light||'')?' style="--ad:'+d.dark+';--al:'+d.light+'"':'';
+  const icon=/^[MmLlHhVvCcSsQqTtAaZzEe0-9.,+\s-]+$/.test(d.icon||'');
+  const head='<svg class="ag adapter" viewBox="'+(icon?'-1.5 -1.5 27 27':'0 0 16 16')+'" role="img" aria-label="'+n+'"'+ink+'><title>'+n+'</title>';
+  if(icon) return head+'<path d="'+d.icon+'" fill="currentColor"/></svg>';
+  return head
+    +'<rect x="1.2" y="1.2" width="13.6" height="13.6" rx="4" fill="none" stroke="currentColor" stroke-width="1.7"/>'
+    +'<text x="8" y="11.6" text-anchor="middle" font-size="10" font-weight="800" fill="currentColor">'+esc([...d.name][0]||'?').toUpperCase()+'</text></svg>';
+}
 function agentMark(a){
-  if(!AGENT[a]) return '';
+  if(!AGENT[a]) return a?adapterMark(a):'';
   const n=a==='claude'?'Claude':'Codex';
   return '<svg class="ag '+a+'" viewBox="0 0 16 16" role="img" aria-label="'+n+'"><title>'+n+'</title>'+AGENT[a]+'</svg>';
 }
@@ -5072,6 +5088,7 @@ function renderTrig(j){
   document.getElementById('trigname').textContent=j.name||'';
   trigItems=j.items||[];
   const note=j.agent==='codex'?tr('trig.codexNote')
+    :j.agent&&j.agent!=='claude'?''          // an adapter's: it reports no schedule
     :!j.agentRunning?(j.agent==='claude'?tr('trig.notRunning'):'')
     :j.reported<0?tr('trig.neverReported'):tr('trig.reportedAt',{t:trigAgo(j.reported)});
   let out=note?`<div class="tnote">${esc(note)}</div>`:'';
@@ -5206,6 +5223,7 @@ function dropSay(d){
   if(d.k==='leave') return [tr('drop.leave',{name:group(d.id)}),''];
   const p=byId(s.projects,d.id);
   const note=src.status==='working'?tr('drop.noteWorking'):src.agent==='codex'?tr('drop.noteCodex')
+            :(s.agents||{})[src.agent]?tr('drop.noteAdapter')
             :!src.transcript?tr('drop.noteNoHistory'):tr('drop.noteMove');
   return [tr('drop.moveTo',{name:p?p.name:''}),note];
 }

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Package FleetView into a double-clickable FleetView.app bundle.
 #   ./scripts/package_app.sh            → builds ./FleetView.app (release)
-#   ./scripts/package_app.sh --install  → ensures tmux is available and copies to /Applications
+#   ./scripts/package_app.sh --install  → ensures tmux and treeflow are available and copies to /Applications
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -26,8 +26,45 @@ require_fleetview_tmux() {
     fi
 }
 
+# treeflow opens a Codex conversation at a past node (SearchOpen.planCodexNode); FleetView has its
+# own Swift port of the Claude side only. Asked whether it RUNS, not whether it is on PATH: pipx
+# leaves the launcher behind when the package it points at is gone.
+TREEFLOW_SOURCE="git+https://github.com/nitpicker55555/Agent-Treeflow.git"
+require_fleetview_treeflow() {
+    local PATH="$HOME/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:$PATH"
+    # --version arrived in 0.2.0, the first version that reads what Codex writes now.
+    if treeflow --version 2>/dev/null; then return 0; fi
+    if ! command -v pipx >/dev/null 2>&1; then
+        if ! command -v brew >/dev/null 2>&1; then
+            echo "FleetView requires treeflow. Install pipx or Homebrew and retry --install." >&2
+            return 1
+        fi
+        echo "▸ Installing pipx for treeflow…"
+        brew install pipx || return 1
+        hash -r
+    fi
+    if treeflow --help >/dev/null 2>&1; then
+        echo "▸ Updating treeflow…"
+        pipx upgrade treeflow || pipx install "$TREEFLOW_SOURCE" || true
+    else
+        echo "▸ Installing treeflow for Codex conversation history…"
+        # Not `install --force`: with uv as its backend pipx cannot replace an existing environment.
+        pipx uninstall treeflow >/dev/null 2>&1 || true
+        pipx install "$TREEFLOW_SOURCE" || return 1
+    fi
+    hash -r
+    if treeflow --version 2>/dev/null; then return 0; fi
+    if treeflow --help >/dev/null 2>&1; then
+        echo "! treeflow is older than 0.2.0 — recent Codex conversations may open at the wrong node" >&2
+        return 0
+    fi
+    echo "Cannot run treeflow. Repair it (pipx reinstall treeflow) and retry --install." >&2
+    return 1
+}
+
 if [[ "${1:-}" == "--install" ]]; then
     require_fleetview_tmux
+    require_fleetview_treeflow
 fi
 
 # The version the bundle claims. "Check for Updates" compares the GitHub release tag against it and
@@ -60,6 +97,9 @@ fi
 mkdir -p "$APP/Contents/Resources/editor"
 cp "$ROOT/Editor/dist/index.html" "$ROOT/Editor/dist/editor.js" "$ROOT/Editor/dist/editor.css" \
    "$ROOT/Editor/dist/THIRD_PARTY_LICENSES.txt" "$APP/Contents/Resources/editor/"
+# Agent CLIs other than Claude Code and Codex, one file each (Adapters/README.md).
+mkdir -p "$APP/Contents/Resources/adapters"
+find "$ROOT/Adapters" -maxdepth 1 -name '*.json' -exec cp {} "$APP/Contents/Resources/adapters/" \;
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -152,25 +192,6 @@ if [[ "${1:-}" == "--install" ]]; then
     rm -rf "/Applications/FleetView.app"
     ditto "$APP" "/Applications/FleetView.app"
     echo "▸ Installed /Applications/FleetView.app"
-fi
-
-# treeflow is what opens a Codex conversation at a past node — FleetView has its own Swift port of
-# the Claude side but nothing equivalent for Codex, so without it Codex search hits cannot be
-# opened. Offered rather than installed silently: it is a pip install into the user's own Python,
-# which is not a thing a build script should do behind your back. Skip with SKIP_TREEFLOW=1.
-if [[ -z "${SKIP_TREEFLOW:-}" ]] && ! command -v treeflow >/dev/null 2>&1; then
-    echo
-    echo "▸ treeflow isn't installed — it's what opens Codex conversations at a past node."
-    echo "  Install it from GitHub? (pip install into your current Python)"
-    read -r -p "  [y/N] " reply
-    if [[ "$reply" =~ ^[Yy]$ ]]; then
-        pip3 install "git+https://github.com/nitpicker55555/Agent-Treeflow.git" \
-            && echo "▸ treeflow installed" \
-            || echo "! treeflow install failed — Codex node opening will be unavailable"
-    else
-        echo "  Skipped. Install later with:"
-        echo "    pip3 install 'git+https://github.com/nitpicker55555/Agent-Treeflow.git'"
-    fi
 fi
 
 echo "✓ Done."

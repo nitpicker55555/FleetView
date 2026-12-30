@@ -239,7 +239,7 @@ extension AppState {
     func triggersSpec(_ id: UUID) -> TriggersSpec? {
         guard let t = terminals.first(where: { $0.id == id }) else { return nil }
         let items = triggers(for: t)
-        return TriggersSpec(name: t.name, agent: t.agentKind.label,
+        return TriggersSpec(name: t.name, agent: t.agentId,
                             agentRunning: t.status.isAgent,
                             reportedAt: t.status.isAgent ? triggerReports[id]?.at : nil,
                             items: items,

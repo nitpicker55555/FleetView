@@ -12,7 +12,9 @@ import Foundation
 /// tmux relies on them to restart itself in place after an update.
 enum InheritedEnvironment {
     static let dropped = ["FLEETVIEW_TERM_ID", "FLEETVIEW_PORT", "FLEETVIEW_SHELL_DIR", "FLEETVIEW_REAL_ZDOTDIR",
-                          "FV_PM_CALLER", "FV_PM_CALLER_HOST", "FV_PM_SERVED", "FV_PM_ORIGIN", "CLAUDECODE"]
+                          "FV_PM_CALLER", "FV_PM_CALLER_HOST", "FV_PM_SERVED", "FV_PM_ORIGIN", "CLAUDECODE",
+                          // Set for one command in a card (AgentShell.zsh): no pane of FleetView's own.
+                          "HERDR_ENV", "HERDR_PANE_ID", "HERDR_BIN_PATH", "HERDR_SOCKET_PATH"]
 
     static func scrub() {
         let env = ProcessInfo.processInfo.environment

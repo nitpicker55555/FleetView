@@ -1,3 +1,4 @@
+import FleetViewAgents
 import FleetViewAudit
 import FleetViewFiles
 import Foundation
@@ -53,6 +54,8 @@ final class EventWatcher {
     private let queue = DispatchQueue(label: "fleetview.events")
     private var timer: DispatchSourceTimer?
     var onEvent: ((Event) -> Void)?
+    /// What a CLI with an adapter said of itself (`*.agent` files, see AgentReport).
+    var onReport: ((AgentReport) -> Void)?
 
     init() {
         dir = FV.supportDir.appendingPathComponent("events", isDirectory: true)
@@ -75,7 +78,8 @@ final class EventWatcher {
             at: dir, includingPropertiesForKeys: [.contentModificationDateKey],
             options: [.skipsHiddenFiles]) else { return }
 
-        let jsons = files.filter { $0.pathExtension == "json" }.sorted { a, b in
+        // Both kinds in one queue: a command starting and its agent's first report must stay in order.
+        let jsons = files.filter { $0.pathExtension == "json" || $0.pathExtension == "agent" }.sorted { a, b in
             let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             return da < db
@@ -83,6 +87,12 @@ final class EventWatcher {
 
         for f in jsons {
             defer { try? fm.removeItem(at: f) }
+            if f.pathExtension == "agent" {
+                do {
+                    if let r = try AgentReport.parse(Data(contentsOf: f)) { onReport?(r) }
+                } catch { FV.log("adapter: a report was refused — \(error)") }
+                continue
+            }
             guard let data = try? Data(contentsOf: f),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let event = obj["event"] as? String,

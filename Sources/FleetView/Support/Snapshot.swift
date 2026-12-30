@@ -31,6 +31,7 @@ enum Snapshot {
         if let root = ProcessInfo.processInfo.environment["FV_SNAPSHOT_FILES"] { FileSnapshot.run(root: root, into: dir) }
 
         let state = AppState()
+        state.adapters.useShippedOnly()
         let size = NSSize(width: 1512, height: 949)
         if SnapshotBench.requested {
             SnapshotBench.run(state, size: size, into: dir, sample: { fill($0) })

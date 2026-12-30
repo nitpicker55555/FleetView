@@ -224,6 +224,7 @@ enum UIText {
     case indexProgress(Int, Int, Int)
     case searchNoSession
     case treeflowMissing
+    case treeflowUnusable
     case updNotABundle(String)
     case updNotWritable(String)
     case updNoAsset
@@ -269,6 +270,7 @@ enum UIText {
     case projectFallback
     case dropNoteWorking
     case dropNoteCodex
+    case dropNoteAdapter
     case dropNoteNoHistory
     case dropNoteMove
     case pickOpenProject

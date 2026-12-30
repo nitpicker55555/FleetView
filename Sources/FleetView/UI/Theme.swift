@@ -1,3 +1,4 @@
+import FleetViewAgents
 import SwiftUI
 import AppKit
 
@@ -109,6 +110,12 @@ enum Theme {
     // monochrome, like its own mark — which also keeps it clear of every status colour.
     static let claudeTint = dual(0xD97757, 0xB4552F)
     static var codexTint: Color { onSurface }
+
+    /// The colour an adapter gives its mark. The reader has checked that both are #RRGGBB.
+    static func adapterTint(_ ink: AgentAdapter.Ink?) -> Color {
+        guard let ink, let dark = UInt32(ink.dark.dropFirst(), radix: 16), let light = UInt32(ink.light.dropFirst(), radix: 16) else { return onSurface }
+        return dual(dark, light)
+    }
 
     static func agentColor(_ k: AgentKind) -> Color {
         switch k {

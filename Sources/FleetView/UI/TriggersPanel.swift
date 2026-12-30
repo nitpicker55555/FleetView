@@ -75,7 +75,9 @@ struct TriggersPanel: View {
                     HStack(spacing: 6) {
                         StatusGlyph(status: t.status, size: 12)
                         Text(copiedId ? L(.copied) : t.name).font(.fvLabel).lineLimit(1)
-                        if t.agentKind != .unknown { AgentMark(kind: t.agentKind, size: 11) }
+                        if let a = t.adapted {
+                            AdapterMark(name: state.adapters.catalog.name(of: a.id), adapter: state.adapters.catalog[a.id], size: 11)
+                        } else if t.agentKind != .unknown { AgentMark(kind: t.agentKind, size: 11) }
                     }
                     .foregroundColor(Theme.onSurfaceVariant)
                     .padding(.horizontal, 10).frame(height: 28)
@@ -111,7 +113,7 @@ struct TriggersPanel: View {
     /// Where the list comes from and how fresh it is — said once, above it, because "the agent
     /// reported this at the end of its last turn" is the whole of what it can be trusted for.
     private func sourceNote(now: Date) -> String? {
-        guard let t = terminal else { return nil }
+        guard let t = terminal, t.adapted == nil else { return nil }       // no adapter reports a schedule
         if t.agentKind == .codex { return L(.trigCodexNote) }
         guard t.status.isAgent else { return t.agentKind == .claude ? L(.trigNotRunning) : nil }
         guard let at = state.triggerReports[terminalId]?.at else { return L(.trigNeverReported) }

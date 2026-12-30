@@ -222,6 +222,7 @@ struct DashboardView: View {
             // too" would be describing something that never happens.
             return L(.dropNoteCodex)
         }
+        if t.adapted?.session != nil { return L(.dropNoteAdapter) }
         guard t.transcriptPath != nil else { return L(.dropNoteNoHistory) }
         return L(.dropNoteMove)
     }

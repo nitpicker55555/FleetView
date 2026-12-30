@@ -18,6 +18,7 @@ enum AppStartup {
         HookInstaller.install()
         CodexHookInstaller.install() // same pipeline for Codex CLI (only if ~/.codex already exists)
         ShellIntegration.install()   // zsh command capture for FleetView-launched terminals
+        state.adapters.start(state)  // agent CLIs other than those two (Adapters/README.md)
         RemoteServer.installConfig() // tmux config for LAN web access (harmless if tmux is absent)
         state.web.app = state
         state.web.start()            // web dashboard (mirror of this window) on the LAN
@@ -44,6 +45,9 @@ enum AppStartup {
         let w = EventWatcher()
         w.onEvent = { [weak state] ev in
             Task { @MainActor in state?.handleHookEvent(ev) }
+        }
+        w.onReport = { [weak state] r in
+            Task { @MainActor in state?.handleAgentReport(r) }
         }
         w.start()
         return w

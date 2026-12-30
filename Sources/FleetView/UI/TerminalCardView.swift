@@ -1,3 +1,4 @@
+import FleetViewAgents
 import SwiftUI
 
 /// One ring going out from the card when its status changes, in the colour of the new state.
@@ -397,9 +398,16 @@ private struct TerminalCard: View, Equatable {
         HStack(spacing: compact ? 4 : 8) {
             LiveFigures(signal: state.figures(for: terminal.id)) {
                 let total = state.terminals.first { $0.id == terminal.id }?.newTokens ?? terminal.newTokens
-                if terminal.agentKind != .unknown {
-                    let name = terminal.agentKind == .claude ? "Claude" : "Codex"
-                    AgentMark(kind: terminal.agentKind, tint: container?.fg)
+                if terminal.hasAgent {
+                    let name = terminal.adapted.map { state.adapters.catalog.name(of: $0.id) }
+                        ?? (terminal.agentKind == .claude ? "Claude" : "Codex")
+                    Group {
+                        if let a = terminal.adapted {
+                            AdapterMark(name: name, adapter: state.adapters.catalog[a.id], tint: container?.fg)
+                        } else {
+                            AgentMark(kind: terminal.agentKind, tint: container?.fg)
+                        }
+                    }
                         .help(tokens || total == 0 ? name : name + " · " + L(.tokensHelp(total)))
                 }
                 if tokens, total > 0 {
@@ -598,6 +606,47 @@ struct AgentMark: View {
         }
         .frame(width: size, height: size)
     }
+}
+
+/// The mark of an agent with an adapter: the icon it brings, or its initial in a box, so that an adapter
+/// needs no artwork to be told from the others. Its colour is the adapter's to give too, and plain
+/// ink without one.
+struct AdapterMark: View {
+    let name: String
+    let adapter: AgentAdapter?
+    var tint: Color? = nil
+    var size: CGFloat = 13
+
+    var body: some View {
+        let colour = tint ?? Theme.adapterTint(adapter?.color)
+        Group {
+            if let icon = adapter?.icon.flatMap(Self.image) {
+                Image(nsImage: icon).resizable().renderingMode(.template).foregroundColor(colour)
+            } else {
+                RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                    .strokeBorder(colour, lineWidth: size * 0.11)
+                    .overlay {
+                        Text(name.prefix(1).uppercased())
+                            .font(.system(size: size * 0.62, weight: .heavy, design: .rounded))
+                            .foregroundColor(colour)
+                    }
+            }
+        }
+        .frame(width: size, height: size)
+    }
+
+    /// AppKit draws the path as an SVG, at whatever size it is shown. Kept, because a card's body runs on
+    /// every write to it. The box is a little wider than the grid, as the built-in marks keep
+    /// clear of their edges; the page uses the same one.
+    private static func image(_ icon: String) -> NSImage? {
+        if let hit = images[icon] { return hit }
+        let svg = #"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="-1.5 -1.5 27 27"><path d="\#(icon)"/></svg>"#
+        let made = NSImage(data: Data(svg.utf8))
+        made?.isTemplate = true
+        images[icon] = made
+        return made
+    }
+    private static var images: [String: NSImage] = [:]
 }
 
 private struct ClaudeMark: Shape {

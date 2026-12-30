@@ -15,7 +15,7 @@ struct WebSnapshot: Codable {
         let clusterId: String?
         let status: String        // raw TermStatus (drives the dot colour)
         let statusLabel: String   // human label ("running", "needs you", …)
-        let agent: String         // "claude" / "codex" / ""
+        let agent: String         // "claude" / "codex" / an adapter's id / ""
         let prompt: String
         let tokens: Int
         let canOpen: Bool         // is a live session attachable over the web right now?
@@ -38,6 +38,13 @@ struct WebSnapshot: Codable {
         let cut: String?
     }
     /// The PM card, which the board leaves out and pins on its own. nil when there is none.
+    /// An agent with an adapter: what its mark on the page is made of.
+    struct Agent: Codable {
+        let name: String
+        let light: String?
+        let dark: String?
+        let icon: String?
+    }
     struct PMInfo: Codable {
         let id: String
         let projectId: String
@@ -76,6 +83,8 @@ struct WebSnapshot: Codable {
     let machine: Machine?
     /// The PM (see PMCoordinator). Optional so an older peer's /state still decodes.
     let pm: PMInfo?
+    /// By `Term.agent`; nil while the board has none of them.
+    let agents: [String: Agent]?
 
     /// A phone pairs by scanning the QR, which carries one address — usually the Tailscale one. The
     /// evening the tailnet is down at home, the same Mac is a room away on the Wi-Fi, but nothing
