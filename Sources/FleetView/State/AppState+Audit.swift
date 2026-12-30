@@ -150,7 +150,7 @@ extension AppState {
         if ev.event.hasPrefix("ShellCommand") {
             return AuditActor(kind: .shell, name: terminal.name, userName: NSUserName())
         }
-        let kind = terminal.agentKind == .unknown ? nil : terminal.agentKind.rawValue
+        let kind = terminal.hasAgent ? terminal.agentId : nil
         return AuditActor(kind: .agent,
                           id: ev.sessionId ?? terminal.sessionId,
                           name: terminal.name,
@@ -244,7 +244,7 @@ extension AppState {
             guard ev.writesPanel else { break }
             AppAudit.shared.notePanelWrite(PanelWriteSignal(
                 terminalID: id.uuidString, terminalName: t.name,
-                agentKind: t.agentKind == .unknown ? nil : t.agentKind.rawValue,
+                agentKind: t.hasAgent ? t.agentId : nil,
                 sessionID: ev.sessionId ?? t.sessionId,
                 transcriptPath: ev.transcriptPath ?? t.transcriptPath,
                 tool: ev.toolName, at: Date()))
@@ -294,7 +294,7 @@ extension AppState {
     func panelWriteCandidates() -> [PanelWriteSignal] {
         terminals.filter { $0.status == .working }.map { t in
             PanelWriteSignal(terminalID: t.id.uuidString, terminalName: t.name,
-                             agentKind: t.agentKind == .unknown ? nil : t.agentKind.rawValue,
+                             agentKind: t.hasAgent ? t.agentId : nil,
                              sessionID: t.sessionId,
                              transcriptPath: t.transcriptPath,
                              at: t.lastActivity ?? Date())
@@ -353,7 +353,7 @@ extension AppState {
                 // "which project, which cluster" without a join.
                 context: AuditValue.compact([
                     "terminal.cwd": .string(terminal.cwd),
-                    "terminal.agent": terminal.agentKind == .unknown ? nil : .string(terminal.agentKind.rawValue),
+                    "terminal.agent": terminal.hasAgent ? .string(terminal.agentId) : nil,
                     "cluster.id": cluster.map { .string($0.id.uuidString) },
                     "cluster.name": cluster.map { .string($0.name) },
                     "project.id": project.map { .string($0.id.uuidString) },

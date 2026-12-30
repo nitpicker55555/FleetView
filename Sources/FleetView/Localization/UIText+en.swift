@@ -262,6 +262,7 @@ extension UIText {
         case .projectFallback: return "the project"
         case .dropNoteWorking: return "The agent is running; it will be interrupted and reopened with its history"
         case .dropNoteCodex: return "Codex files history by date, so nothing moves; it reopens in the new project"
+        case .dropNoteAdapter: return "The conversation stays in its folder; it reopens in the new project"
         case .dropNoteNoHistory: return "No conversation yet; it just changes project"
         case .dropNoteMove: return "The conversation moves with it and is reopened there"
         case .pickOpenProject: return "Open Project"

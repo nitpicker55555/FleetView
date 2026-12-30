@@ -59,6 +59,21 @@ project-manager restore <会话 id>   # 恢复已关闭的对话，并接着运�
 这些命令也能连接另一台 Mac 上的 FleetView。用 `project-manager peers` 发现网络中的实例，
 再通过 `-u <url>` 指定要连接的地址。
 
+## 其他 agent CLI
+
+Claude Code 和 Codex 是内置支持的。其他 agent CLI 通过 **adapter** 接入：一个 JSON 文件，写明用什么命令启动、
+怎样得知它的状态、怎样恢复对话。之后它的卡片同样会显示运行中、需要你和空闲，重新打开时回到原来的对话。
+聊天视图、搜索、会话树和 token 统计仍然只支持 Claude Code 和 Codex。
+
+已经会向 [herdr](https://herdr.dev) 上报状态的 CLI，写几行就能接入；其他 CLI 可以在自己的 hook 里上报：
+
+```bash
+~/.fleetview/bin/fleetview-agent report --agent mycli --state working
+```
+
+编写方法见 [Adapters/README.md](Adapters/README.md)（英文）。adapter 可以直接在运行中的 FleetView 里试，不用编译；
+提 PR 时也只需要这一个文件。
+
 ## Generative UI 面板
 
 agent 可以根据当前任务生成一个面板，用来展示进度、图表、测试结果，或汇总多个 agent 的运行情况。
@@ -105,7 +120,7 @@ FleetView 在 Mac 上提供 Web 仪表盘，通过局域网或 Tailscale 就能�
 ## 环境要求
 
 - macOS 14+
-- Claude Code 和／或 Codex CLI
+- Claude Code 和／或 Codex CLI，或者其他有 [adapter](Adapters/README.md) 的 agent CLI
 - 部署需要 `tmux`，用于在重启 FleetView 后保留终端会话。源码安装脚本 `--install` 会通过 Homebrew 自动补装，无法运行 tmux 时会停止部署。使用预编译版时，请在首次启动前执行 `brew install tmux`。
 - 远程终端访问还需要 `ttyd`（`brew install ttyd`）。
 - 从 Codex 历史节点继续对话需要 [treeflow](https://github.com/nitpicker55555/Agent-Treeflow) 0.2.0 或更新版本。源码安装脚本 `--install` 会在它缺失或损坏时通过 pipx 自动安装，无法运行时会停止部署。使用预编译版时，请执行

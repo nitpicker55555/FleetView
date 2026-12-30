@@ -72,6 +72,10 @@ enum ShellIntegration {
     fleetview_preexec() {
       [[ -z "$FLEETVIEW_TERM_ID" ]] && return
       emulate -L zsh
+      # An agent CLI may need variables of its own (AgentShell.zsh). Read each time, since adapters
+      # change while the shell runs — and without the user's aliases, which apply to a sourced file.
+      setopt no_aliases
+      [[ -r "$FLEETVIEW_SHELL_DIR/adapters.zsh" ]] && source "$FLEETVIEW_SHELL_DIR/adapters.zsh" && fleetview_adapter_enter "$1" "$3"
       local first=${1%% *}
       local cmd="$1"
       cmd="${cmd//\\/\\\\}"
@@ -93,6 +97,7 @@ enum ShellIntegration {
       # NOT `status`: that name is read-only in zsh, and assigning to it aborts the hook — which
       # silently costs every command its exit code.
       local code=$?
+      (( $+functions[fleetview_adapter_leave] )) && fleetview_adapter_leave
       [[ -z "$FLEETVIEW_TERM_ID" || -z "$FLEETVIEW_CMD_ID" ]] && return
       emulate -L zsh
       local ms=0

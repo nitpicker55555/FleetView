@@ -14,6 +14,8 @@ operational files from being swept into a commit by whoever runs `git add -A` ne
 | `Sources/FleetView/` | the app (SwiftUI, AppKit, the embedded HTTP server, the web page) |
 | `Sources/FleetViewAudit/` | the audit engine — Foundation only, deliberately no SwiftUI/AppKit/AppState |
 | `Sources/FleetViewFiles/` | the file window's logic: exact text round-trips, saving, read-only git — Foundation only |
+| `Sources/FleetViewAgents/` | adapters for other agent CLIs: the file format, their reports, the two scripts — Foundation only |
+| `Adapters/` | one JSON file per CLI, shipped in the app; `Adapters/README.md` is the guide for adding one |
 | `Editor/` | the file window's editor page (CodeMirror); `Editor/build.sh` rebuilds `Editor/dist/`, which is committed |
 | `Tests/FleetViewAuditTests/` | `swift run FleetViewAuditTests` (not `swift test` — see Package.swift) |
 | `docs/design/` | design notes, dated |
@@ -130,6 +132,13 @@ directory outside the repo when you have one.
   package is gone, so ask `treeflow --version` (0.2.0+), never whether the file exists. When a CLI changes
   its session format, treeflow needs the change as well as `CodexTree`. See
   [`docs/问题与修复/2026-12-30-treeflow-broken-and-outdated.md`](docs/问题与修复/2026-12-30-treeflow-broken-and-outdated.md).
+- **Any other agent CLI is an adapter, and its cards keep `agentKind == .unknown`.** What it is goes in
+  `TerminalSession.adapted` (`AdaptedAgent`): a new `AgentKind` case in state.json would make an older
+  build drop the whole `terminals` array. So ask `hasAgent` / `agentId`, not `agentKind`, whether a card
+  has an agent and which; and there is no transcript, so `transcriptPath(for:)` answers nil on
+  purpose. State comes from the CLI's own reports (`~/.fleetview/bin/fleetview-agent`, which also
+  answers to herdr's `pane report-agent`) or from its screen; `AdapterCoordinator` is where it meets a
+  card. See [`docs/design/2026-12-30-agent-adapters.md`](docs/design/2026-12-30-agent-adapters.md).
 - Two agent backends, two transcript formats: Claude
   `~/.claude/projects/<slug>/…` (branches via `parentUuid`), Codex
   `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` (branches via `forked_from_id`). Anything that

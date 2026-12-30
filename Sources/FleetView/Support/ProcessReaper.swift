@@ -229,6 +229,17 @@ enum ProcTable {
         }
     }
 
+    /// Whether `pid`'s process group is the one its terminal belongs to now: for a card's shell, that it
+    /// is at its prompt and no command is running. tmux's `pane_current_command` cannot say, since an
+    /// agent started by a bash script reads as "bash" there. nil when the process is gone.
+    static func hasTerminal(_ pid: pid_t) -> Bool? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        var kp = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        guard sysctl(&mib, 4, &kp, &size, nil, 0) == 0, size > 0, kp.kp_proc.p_pid == pid else { return nil }
+        return kp.kp_eproc.e_tpgid == kp.kp_eproc.e_pgid
+    }
+
     /// argv, from KERN_PROCARGS2: argc, the executable path, padding, then argc NUL-terminated
     /// strings. Empty when the process is gone or not ours.
     static func arguments(_ pid: pid_t) -> [String] {

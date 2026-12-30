@@ -74,6 +74,23 @@ open is reported, not opened twice.
 You can use the same commands with FleetView on another Mac. `project-manager peers` discovers
 instances on the network; `-u <url>` selects the instance a command should use.
 
+## Other agent CLIs
+
+Claude Code and Codex are built in. Another agent CLI is supported by an *adapter*, one JSON file that
+says which command starts it, how it tells what it is doing, and how a conversation is resumed. Its
+cards then show working, needs you and idle like any other, and reopen into the conversation they were
+in. The chat view, search, the session tree and token counts remain Claude Code and Codex only.
+
+A CLI that already reports its state to [herdr](https://herdr.dev) needs only a few lines, and any CLI
+can report by itself from a hook:
+
+```bash
+~/.fleetview/bin/fleetview-agent report --agent mycli --state working
+```
+
+To add one, see [Adapters/README.md](Adapters/README.md). You can try an adapter in a running
+FleetView, with nothing to build, and the pull request is that one file.
+
 ## Generative UI panels
 
 An agent can build a custom panel for the task at hand: a progress board, a chart, a test summary,
@@ -128,7 +145,7 @@ file tray.
 ## Requirements
 
 - macOS 14+
-- Claude Code and/or Codex CLI
+- Claude Code and/or Codex CLI, or another agent CLI with an [adapter](Adapters/README.md)
 - Deployment requires `tmux` to keep terminal sessions alive across FleetView restarts.
   The `--install` script installs it via Homebrew if missing and stops if tmux cannot run.
   For a prebuilt app, run `brew install tmux` before first launch.

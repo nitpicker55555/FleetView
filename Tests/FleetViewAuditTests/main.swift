@@ -19,6 +19,34 @@ func suite<T: XCTestCase>(_ name: String,
 }
 
 let suites: [(String, [Test])] = [
+    suite("Agent adapters — the ones shipped", ShippedAdapterTests.self, [
+        ("every adapter is sound", ShippedAdapterTests.testEveryAdapterIsSound),
+        ("screens read as their names say", ShippedAdapterTests.testScreensReadAsTheirNamesSay),
+        ("the guide's examples are sound", ShippedAdapterTests.testTheGuidesExamplesAreSound),
+    ]),
+    suite("Agent adapters — the format", AgentAdapterTests.self, [
+        ("a minimal adapter", AgentAdapterTests.testAMinimalAdapter),
+        ("mistakes are named, all at once", AgentAdapterTests.testMistakesAreNamedAllAtOnce),
+        ("templates are filled in once", AgentAdapterTests.testTemplates),
+        ("icons are path data on the right grid", AgentAdapterTests.testIcons),
+        ("the user's own wins; a bad file costs only itself", AgentAdapterTests.testTheUsersOwnWinsAndABadFileCostsOnlyItself),
+        ("states read off a screen", AgentAdapterTests.testScreens),
+    ]),
+    suite("Agent adapters — command lines", AgentCommandLineTests.self, [
+        ("what starts a CLI", AgentCommandLineTests.testWhatStartsIt),
+        ("what only mentions it", AgentCommandLineTests.testWhatOnlyMentionsIt),
+        ("one-shot uses start no conversation", AgentCommandLineTests.testOneShots),
+        ("quoting survives zsh", AgentCommandLineTests.testQuoting),
+        ("what is never typed", AgentCommandLineTests.testWhatIsNeverTyped),
+    ]),
+    suite("Agent adapters — reports", AgentReportTests.self, [
+        ("herdr's dialect", AgentReportTests.testHerdrsDialect),
+        ("our own dialect", AgentReportTests.testOurOwnDialect),
+        ("the rest of herdr's", AgentReportTests.testTheRestOfHerdr),
+        ("refusals say why", AgentReportTests.testRefusals),
+        ("through the script, byte for byte", AgentReportTests.testThroughTheScript),
+        ("herdr's variables come and go", AgentReportTests.testTheVariablesComeAndGo),
+    ]),
     suite("Codex live rollouts", CodexRolloutTests.self, [
         ("interactive CLI sources", CodexRolloutTests.testSources),
         ("long turns, partial UTF-8 and follow-ups", CodexRolloutTests.testLivePrompt),

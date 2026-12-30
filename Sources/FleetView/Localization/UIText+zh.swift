@@ -262,6 +262,7 @@ extension UIText {
         case .projectFallback: return "项目"
         case .dropNoteWorking: return "agent 正在跑，会被打断后带着记录重开"
         case .dropNoteCodex: return "Codex 记录按日期存放，不用搬；会在新项目里重新打开"
+        case .dropNoteAdapter: return "对话留在原来的文件夹；会在新项目里重新打开"
         case .dropNoteNoHistory: return "还没有对话记录，只是换个项目"
         case .dropNoteMove: return "对话记录一起搬过去，然后重新打开这段对话"
         case .pickOpenProject: return "打开项目"

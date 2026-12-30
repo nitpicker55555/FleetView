@@ -22,10 +22,18 @@ let package = Package(
             name: "FleetViewFiles",
             path: "Sources/FleetViewFiles"
         ),
+        // Adapters for agent CLIs other than the two built in: the file format, what those CLIs report
+        // and the scripts they report through. Foundation only, so that a pull request adding one
+        // is checked by the tests without building the app.
+        .target(
+            name: "FleetViewAgents",
+            path: "Sources/FleetViewAgents"
+        ),
         .executableTarget(
             name: "FleetView",
             dependencies: [
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
+                "FleetViewAgents",
                 "FleetViewAudit",
                 "FleetViewFiles",
             ],
@@ -39,7 +47,7 @@ let package = Package(
         // which keeps the tests runnable here and one edit away from real XCTest later.
         .executableTarget(
             name: "FleetViewAuditTests",
-            dependencies: ["FleetViewAudit", "FleetViewFiles"],
+            dependencies: ["FleetViewAgents", "FleetViewAudit", "FleetViewFiles"],
             path: "Tests/FleetViewAuditTests"
         ),
     ]

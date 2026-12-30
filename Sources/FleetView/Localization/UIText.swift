@@ -270,6 +270,7 @@ enum UIText {
     case projectFallback
     case dropNoteWorking
     case dropNoteCodex
+    case dropNoteAdapter
     case dropNoteNoHistory
     case dropNoteMove
     case pickOpenProject

@@ -1168,6 +1168,10 @@ def cmd_log(a):
         sys.stdout.flush()
         sys.stdout.buffer.write(data)
         return
+    if not tp and (t.get("agent") or "") not in ("", "claude", "codex"):
+        print("%s runs %s, which FleetView knows through an adapter: it has no transcript to read. "
+              "Its screen: %s" % (t["name"], t["agent"], _cmd("project-manager show %s" % t["id"][:8].lower())))
+        return
     if not tp:
         slug = t.get("cwd", "").replace("/", "-").replace("_", "-")
         guess = os.path.join(HOME, ".claude", "projects", slug)

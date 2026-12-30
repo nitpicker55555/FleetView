@@ -84,6 +84,9 @@ struct TerminalArchive: Identifiable, Codable, Hashable {
     var removedAt: Date
     /// `TerminalSession.subPool`, kept so a restore resumes with the CLI the card had.
     var subPool: Bool? = nil
+    /// `TerminalSession.adapted`. Such a row has no transcript: `project-manager restore` finds it by
+    /// its session, and the drawer, which lists transcripts, does not show it.
+    var adapted: AdaptedAgent? = nil
     /// When the card last did something real (`TerminalSession.lastActivity`). What the recent-
     /// projects menu dates a project by, rather than `removedAt`: closing a project removes all its
     /// cards in the same instant, and dated by that, every project closed in one tidy-up came out
@@ -151,6 +154,13 @@ struct TerminalSession: Identifiable, Codable, Hashable {
     /// conversation while the terminal beside it showed the whole history it carried. Cleared by
     /// the next session that is not this fork starting. Optional: this struct is in state.json.
     var forkedFrom: String? = nil
+
+    /// The agent, when it is one FleetView knows through an adapter (see AdaptedAgent). `agentKind` is
+    /// then `.unknown`, and there is no transcript. Optional: this struct is in state.json.
+    var adapted: AdaptedAgent? = nil
+
+    /// Some agent runs here, or did last.
+    var hasAgent: Bool { agentKind != .unknown || adapted != nil }
 }
 
 struct Cluster: Identifiable, Codable, Hashable {

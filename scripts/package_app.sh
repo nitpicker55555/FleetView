@@ -97,6 +97,9 @@ fi
 mkdir -p "$APP/Contents/Resources/editor"
 cp "$ROOT/Editor/dist/index.html" "$ROOT/Editor/dist/editor.js" "$ROOT/Editor/dist/editor.css" \
    "$ROOT/Editor/dist/THIRD_PARTY_LICENSES.txt" "$APP/Contents/Resources/editor/"
+# Agent CLIs other than Claude Code and Codex, one file each (Adapters/README.md).
+mkdir -p "$APP/Contents/Resources/adapters"
+find "$ROOT/Adapters" -maxdepth 1 -name '*.json' -exec cp {} "$APP/Contents/Resources/adapters/" \;
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
