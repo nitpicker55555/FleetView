@@ -12,9 +12,24 @@ struct Peer: Identifiable, Hashable {
     let terminals: Int
     let working: Int
     let isSelf: Bool
+    /// `/state`'s `machine.id`: the same from every address this board is reached on. nil from a
+    /// FleetView older than 2026-11-09, which does not say.
+    var machine: String? = nil
+    /// The other addresses this same board answered on (see `PeerFleet.merged`).
+    var also: [String] = []
 
     var url: String { "http://\(host):\(port)" }
     var label: String { user.isEmpty ? host : user }
+    /// The address in use, with the others it can be reached on — for a tooltip.
+    var addresses: String { also.isEmpty ? url : "\(url) (\(also.joined(separator: ", ")))" }
+
+    /// The same board, whatever address each was found on. By id where both say theirs: an address
+    /// alone can have been handed to another machine since.
+    func sameBoard(as other: Peer) -> Bool {
+        guard port == other.port else { return false }
+        if let a = machine, let b = other.machine { return a == b }
+        return host == other.host || also.contains(other.host) || other.also.contains(host)
+    }
 }
 
 /// A note on a peer's sidebar list.
@@ -96,7 +111,7 @@ final class PeerFleet: ObservableObject {
         narrowed = cut
         sweepSize = hosts.count
         let hits = await Self.probeAll(hosts: hosts, slow: slow, ports: Self.ports, mine: mine)
-        found = hits.sorted {
+        found = Self.merged(hits).sorted {
             if $0.isSelf != $1.isSelf { return $0.isSelf }      // this machine first
             return ($0.host, $0.port) < ($1.host, $1.port)
         }
@@ -156,8 +171,50 @@ final class PeerFleet: ObservableObject {
 
     // MARK: - Probing
 
+    /// One answer to `/state`, with what is needed to tell whether two of them are one board.
+    struct Hit: Sendable {
+        let peer: Peer
+        /// Reached over the tunnel rather than on a subnet we swept.
+        let tailnet: Bool
+        /// The LAN address the machine names as its own.
+        let lan: String?
+        /// Every project and terminal id it reported.
+        let ids: Set<String>
+    }
+
+    /// One entry per board, not per address.
+    ///
+    /// The sweep covers the subnet and the tailnet, so a Mac that is on both answers twice — as does
+    /// one on Wi-Fi and Ethernet at once — and stood in the switcher as two machines (2026-12-30).
+    /// The board says who it is (`machine.id`, hardware and account), and with the port that is the
+    /// key: another account's board on the same Mac, or a second instance, stays its own entry. An
+    /// older FleetView has no id; two of its answers are one board when they report exactly the same
+    /// projects and terminals, whose ids are UUIDs. Not a mere overlap: a `state.json` copied to
+    /// another Mac shares some, and a machine shown twice is a nuisance where one hidden is a lie.
+    ///
+    /// The address kept is the LAN one — it works with the tailnet down, and the machine's own word
+    /// for it wins over any other — with the rest in `also`.
+    nonisolated static func merged(_ hits: [Hit]) -> [Peer] {
+        func rank(_ h: Hit) -> (Int, UInt32) {
+            let ip = h.peer.host.split(separator: ".").reduce(UInt32(0)) { $0 << 8 | (UInt32($1) ?? 0) }
+            return (h.tailnet ? 2 : h.lan == h.peer.host ? 0 : 1, ip)
+        }
+        func key(_ h: Hit) -> String {
+            if let m = h.peer.machine { return "m:\(m):\(h.peer.port)" }
+            // Nothing on its board: nothing to recognise it by, so it stands for itself.
+            return h.ids.isEmpty ? "a:\(h.peer.id)" : "i:\(h.ids.sorted().joined(separator: ",")):\(h.peer.port)"
+        }
+        return Dictionary(grouping: hits, by: key).values.map { group in
+            let order = group.sorted { rank($0) < rank($1) }
+            let best = order[0].peer
+            return Peer(host: best.host, port: best.port, user: best.user, terminals: best.terminals,
+                        working: best.working, isSelf: group.contains { $0.peer.isSelf },
+                        machine: best.machine, also: order.dropFirst().map(\.peer.host))
+        }
+    }
+
     private nonisolated static func probeAll(hosts: [String], slow: Set<String>, ports: [Int],
-                                             mine: Set<String>) async -> [Peer] {
+                                             mine: Set<String>) async -> [Hit] {
         var targets: [(host: String, port: Int, timeout: TimeInterval)] = []
         for h in hosts {
             // A LAN probe has to stay short — it is multiplied by thousands of addresses. A tailnet
@@ -173,14 +230,17 @@ final class PeerFleet: ObservableObject {
         // dropping the lot, which reads back as "no peers on this network". Raised from 64 once the
         // sweep stopped assuming /24 — a /21 is eight times the addresses and the wait showed.
         let inFlight = 128
-        return await withTaskGroup(of: Peer?.self) { group in
-            var out: [Peer] = []
+        return await withTaskGroup(of: Hit?.self) { group in
+            var out: [Hit] = []
             var next = 0
             func launch() {
                 guard next < targets.count else { return }
                 let t = targets[next]
                 next += 1
-                group.addTask { await probe(host: t.host, port: t.port, timeout: t.timeout, mine: mine) }
+                group.addTask {
+                    await probe(host: t.host, port: t.port, timeout: t.timeout, mine: mine,
+                                tailnet: slow.contains(t.host))
+                }
             }
             for _ in 0..<min(inFlight, targets.count) { launch() }
             while let result = await group.next() {
@@ -192,7 +252,7 @@ final class PeerFleet: ObservableObject {
     }
 
     private nonisolated static func probe(host: String, port: Int, timeout: TimeInterval,
-                                          mine: Set<String>) async -> Peer? {
+                                          mine: Set<String>, tailnet: Bool) async -> Hit? {
         guard let url = URL(string: "http://\(host):\(port)/state") else { return nil }
         var req = URLRequest(url: url)
         req.timeoutInterval = timeout
@@ -202,11 +262,16 @@ final class PeerFleet: ObservableObject {
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let terms = obj["terminals"] as? [[String: Any]],
               let projects = obj["projects"] as? [[String: Any]] else { return nil }
-        return Peer(host: host, port: port,
-                    user: inferredUser(projects: projects, terminals: terms),
-                    terminals: terms.count,
-                    working: terms.filter { ($0["status"] as? String) == "working" }.count,
-                    isSelf: mine.contains(host))
+        let machine = obj["machine"] as? [String: Any]
+        return Hit(peer: Peer(host: host, port: port,
+                              user: inferredUser(projects: projects, terminals: terms),
+                              terminals: terms.count,
+                              working: terms.filter { ($0["status"] as? String) == "working" }.count,
+                              isSelf: mine.contains(host),
+                              machine: machine?["id"] as? String),
+                   tailnet: tailnet,
+                   lan: machine?["lan"] as? String,
+                   ids: Set((projects + terms).compactMap { $0["id"] as? String }))
     }
 
     /// `/state` has no user field; every path it does report starts with `/Users/<name>`.

@@ -283,6 +283,37 @@ def resolve_note(notes, sel):
         print("  %s  %s" % (n["id"][:8].lower(), n["text"].splitlines()[0][:60]), file=sys.stderr)
     sys.exit(2)
 
+def _one_per_board(found, tailnet):
+    """[(host, port, state)] → [(host, port, state, [its other addresses])], one per board.
+
+    The sweep covers the subnet and the tailnet, so a Mac that is on both answered twice and was
+    listed as two machines. The board says who it is (`machine.id`: hardware and account), which with
+    the port is the key. A FleetView older than that has no id: two of its answers are one board when
+    they report exactly the same projects and terminals. The LAN address is the one kept — it works
+    with the tailnet down. The desktop app's PeerFleet.merged does the same.
+    """
+    def key(r):
+        host, port, d = r
+        m = (d.get("machine") or {}).get("id")
+        if m:
+            return (port, "machine", m)
+        ids = sorted(x.get("id") or "" for x in d.get("projects", []) + d.get("terminals", []))
+        return (port, "ids", tuple(ids)) if ids else (port, "address", host)
+
+    def rank(r):
+        lan = (r[2].get("machine") or {}).get("lan")
+        return (2 if r[0] in tailnet else 0 if r[0] == lan else 1, tuple(int(x) for x in r[0].split(".")))
+
+    boards = {}
+    for r in found:
+        boards.setdefault(key(r), []).append(r)
+    out = []
+    for rs in boards.values():
+        rs.sort(key=rank)
+        out.append(rs[0] + ([r[0] for r in rs[1:]],))
+    return sorted(out, key=lambda r: (tuple(int(x) for x in r[0].split(".")), r[1]))
+
+
 # ---- commands ----
 def cmd_peers(a):
     """Find the other FleetView instances on this network.
@@ -439,13 +470,14 @@ def cmd_peers(a):
     if not found:
         print("no FleetView instances found on %s" % scope)
         return
-    found.sort(key=lambda r: (r[0], r[1]))
     print("%-22s %-12s %-5s %-9s %s" % ("URL", "USER", "TERMS", "WORKING", "PROJECTS"))
-    for host, port, d in found:
+    for host, port, d, also in _one_per_board(found, slow):
         terms = d.get("terminals", [])
         working = sum(1 for t in terms if t.get("status") == "working")
         projects = ", ".join(p.get("name", "") for p in d.get("projects", []))[:36]
-        self_mark = c("32", " ←self") if host in mine else ""
+        self_mark = c("32", " ←self") if mine.intersection([host] + also) else ""
+        if also:
+            self_mark += c("90", "  also at " + ", ".join(also))
         print("%-22s %-12s %-5d %-9d %s%s" % ("http://%s:%d" % (host, port), owner(d)[:12],
                                               len(terms), working, projects, self_mark))
     print(c("90", "\nuse:  project-manager -u <URL> ls        (or FLEETVIEW_URL=<URL>)"))

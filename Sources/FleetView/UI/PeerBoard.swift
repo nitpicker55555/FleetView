@@ -170,11 +170,11 @@ struct PeerStrip: View {
                 }
                 ForEach(others) { p in
                     tab(title: title(p), detail: "\(p.terminals)",
-                        active: state.peerSelected?.id == p.id) {
+                        active: state.peerSelected?.sameBoard(as: p) == true) {
                         state.selectPeer(p)
                     }
-                    .help(p.working > 0 ? L(.peerHelpWorking(p.url, p.terminals, p.working))
-                                        : L(.peerHelp(p.url, p.terminals)))
+                    .help(p.working > 0 ? L(.peerHelpWorking(p.addresses, p.terminals, p.working))
+                                        : L(.peerHelp(p.addresses, p.terminals)))
                 }
             }
             .padding(3)

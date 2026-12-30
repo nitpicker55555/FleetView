@@ -227,8 +227,13 @@ final class AppState: ObservableObject {
     func rescanPeers() async {
         let live = await peerFleet.scan()
         // A peer that went away — laptop closed, FleetView quit — must not stay selected showing a
-        // page that will never load again.
-        if let sel = peerSelected, !live.contains(where: { $0.id == sel.id }) { peerSelected = nil }
+        // page that will never load again. One that only moved — a new lease, the tailnet down — is
+        // followed to its new address; while the old one still answers it is left alone, since
+        // changing it would reload the page under whatever is open there.
+        if let sel = peerSelected {
+            let now = live.first { $0.sameBoard(as: sel) }
+            if now == nil || (now?.host != sel.host && now?.also.contains(sel.host) == false) { peerSelected = now }
+        }
         await refreshPeerNotes()
     }
 
