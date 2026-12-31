@@ -116,7 +116,19 @@ enum ConversationPages {
     /// Whether the transcript continues one before it — a Codex fork or rewind segment, whose own
     /// file starts where its `history_base` ends.
     static func hasBase(_ path: String) -> Bool {
-        AgentHome.isCodex(path) && CodexTree.meta(path)?.base != nil
+        guard AgentHome.isCodex(path), let meta = CodexTree.meta(path), meta.base != nil else { return false }
+        return !meta.isSideChat || previousSegment(meta) != nil
+    }
+
+    /// A /side inherits the parent's context, but the reader starts at the first
+    /// side question. Follow rewinds within the side thread only. This also bounds
+    /// the prompt wheel and negative image offsets to the thread being read.
+    private static func previousSegment(_ meta: CodexTree.Meta) -> String? {
+        guard let base = meta.base, base.rollout != meta.sideParent,
+              let path = CodexTree.rolloutPath(ofRollout: base.rollout, roots: CodexSession.sessionRoots)
+        else { return nil }
+        if meta.isSideChat, CodexTree.meta(path)?.sid != meta.sid { return nil }
+        return path
     }
 
     /// Is a Claude line part of the conversation whose records are `active`? Sidechain records are
@@ -333,8 +345,7 @@ enum ConversationPages {
         var meta = CodexTree.meta(path)
         var shift = 0
         var seen: Set<String> = [path]
-        while let b = meta?.base,
-              let p = CodexTree.rolloutPath(ofRollout: b.rollout, roots: CodexSession.sessionRoots),
+        while let current = meta, let b = current.base, let p = previousSegment(current),
               seen.insert(p).inserted, let recs = index(p, codex: true) {
             let cut = b.endByte ?? ((recs.last.map { $0.at + $0.length + 1 }) ?? 0)
             shift -= cut

@@ -21,6 +21,7 @@ class Mac:
     def __init__(self):
         self.status, self.session, self.shell = 'idle', 'A', False
         self.msgs, self.options, self.typed, self.submit = [], [], [], 'submitted'
+        self.sides, self.queued = [], []
         self.at, self.on_type, self.now = 0, lambda text: None, None
 
     def say(self, role, text, ago=0, at=None, **more):
@@ -52,7 +53,16 @@ class Mac:
                         contextWindow=0, shared=1, branches=0, more=False)
             if not self.shell:
                 info['session'] = self.session
+            if self.sides:
+                info['sides'] = self.sides
+                info['session'] = q.get('side', self.session)
+                if any(s['open'] and q.get('side', s['id']) == s['id'] for s in self.sides):
+                    info['queueThread'] = info['session']
             return answer(dict(messages=[] if self.shell else self.msgs, info=info), tagged=True)
+        if url.path == '/conversation/send':
+            self.queued.append((route.request.method, q.get('id'), q.get('side'),
+                                route.request.headers.get('x-fleetview-thread'), route.request.post_data))
+            return answer(dict(submit='queued'))
         if url.path == '/capture':
             return route.fulfill(status=200, body='% ' + '\n% '.join(self.typed), content_type='text/plain')
         if url.path == '/type':
@@ -261,6 +271,42 @@ with sync_playwright() as playwright:
         mac.say('user', long[:6000] + '…')
         wait(3)
         gone(waiting)
+
+    @scenario('an open Codex side chat owns its draft, delivery and receipt separately from its parent')
+    def _(mac, page, send, wait, waiting):
+        side = '00000000-0000-4000-8000-000000000002'
+        mac.sides = [dict(id=side, title='test', started='2027-01-01T00:00:00Z', open=True)]
+        mac.say('user', 'hello')
+        page.open_card()
+        page.locator('#inputtext').fill('main draft')
+        page.evaluate('id=>pickSide(id)', side)
+        wait(2)
+        assert page.locator('#inputtext').is_visible() and not page.locator('#inputtext').input_value()
+        send('旁聊继续')
+        wait(12)
+        assert waiting() == ['旁聊继续'], 'queued text can wait longer than the terminal grace period'
+        page.locator('#inputtext').fill('side draft')
+        page.evaluate('pickSide("")')
+        wait(2)
+        gone(waiting)
+        assert page.locator('#inputtext').input_value() == 'main draft'
+        send('主线继续')
+        wait(2)
+        assert not mac.typed and mac.queued == [('POST', CARD, side, side, '旁聊继续'),
+                                                 ('POST', CARD, None, mac.session, '主线继续')]
+        page.evaluate('id=>pickSide(id)', side)
+        wait(2)
+        assert waiting() == ['旁聊继续'] and page.locator('#inputtext').input_value() == 'side draft'
+        mac.say('user', '旁聊继续')
+        wait(3)
+        gone(waiting)
+        assert page.locator('#chat .sst.ok').count() == 1
+        mac.sides[0]['open'] = False
+        wait(3)
+        assert page.locator('#inputbar').is_hidden()
+        send('closed')
+        wait(2)
+        assert not mac.typed and len(mac.queued) == 2
 
     browser.close()
 print(f'{sum(results)} of {len(results)} checks passed')

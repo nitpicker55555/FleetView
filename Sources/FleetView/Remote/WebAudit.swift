@@ -229,6 +229,9 @@ final class WebAudit: @unchecked Sendable {
             return event("fleetview.web.terminal_attached", "attached to\(named)",
                          [:], categories: ["session"])
 
+        case "/conversation/send":
+            return event("fleetview.web.input_sent", "queued a Codex message for\(named)", facts)
+
         case "/type":
             let text = query["text"] ?? ""
             var data: [String: AuditValue] = [
