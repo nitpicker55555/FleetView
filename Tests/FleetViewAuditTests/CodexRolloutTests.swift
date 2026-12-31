@@ -10,6 +10,13 @@ final class CodexRolloutTests: FileTestCase {
         XCTAssertFalse(CodexRollout.isTUI(["source": "exec", "originator": "codex-tui"]))
         XCTAssertFalse(CodexRollout.isTUI(["source": "cli", "thread_source": "subagent"]))
         XCTAssertFalse(CodexRollout.isTUI(["source": ["subagent": "other"]]))
+        let side = ["source": "cli", "thread_source": "tui_side_chat", "forked_from_id": "main"]
+        XCTAssertTrue(CodexRollout.isSideChat(side))
+        XCTAssertFalse(CodexRollout.isTUI(side))
+        XCTAssertFalse(CodexRollout.isSideChat(["source": "cli", "forked_from_id": "main"]))
+        XCTAssertFalse(CodexRollout.isSideChat(["thread_source": "subagent", "forked_from_id": "main"]))
+        XCTAssertTrue(CodexRollout.isSideBoundary("Side conversation boundary.\n\nEverything before this boundary is inherited history from the parent thread."))
+        XCTAssertFalse(CodexRollout.isSideBoundary("Side conversation boundary. What does that mean?"))
     }
 
     private func append(_ data: Data, to path: String) throws {

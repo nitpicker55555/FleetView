@@ -3080,7 +3080,7 @@ final class AppState: ObservableObject {
         return ConversationSpec(path: path, cwd: t?.cwd ?? "", ownPrompt: t?.lastPrompt ?? "",
                                 status: t?.status.rawValue, shared: path.map(terminalsSharing) ?? 0,
                                 tmuxPath: remote.tmuxPath, tmuxSession: RemoteServer.sessionName(for: id),
-                                liveCodex: codex && t?.status.isAgent == true)
+                                liveCodex: codex && t?.status.isAgent == true, codexSubPool: t?.subPool)
     }
 
     /// The same for a removed card (`/conversation?arch=`): its transcript as it was left, with no
@@ -3204,6 +3204,16 @@ final class AppState: ObservableObject {
     /// to a session several terminals share, so identical chat content is expected, not a bug.
     func terminalsSharing(_ path: String) -> Int {
         terminals.filter { (hookSessionPath(for: $0.id) ?? $0.transcriptPath) == path }.count
+    }
+
+    func webQueueCodex(_ id: UUID, side: String?, thread: String, text: String,
+                       done: @escaping @Sendable (String) -> Void) {
+        remote.queueCodex(id, card: conversationSpec(id), side: side, thread: thread, text: text) { [weak self] result in
+            if result == "queued" {
+                Task { @MainActor [weak self] in self?.markActivity(id) }
+            }
+            done(result)
+        }
     }
 
     /// Text from the web or `project-manager` into a terminal. Both `/type` forms come through

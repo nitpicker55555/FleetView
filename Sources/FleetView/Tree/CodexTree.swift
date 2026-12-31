@@ -62,8 +62,15 @@ enum CodexTree {
         /// only inside `source`, with no top-level parent id, so 139 of them here read as
         /// conversations of their own.
         let isWorker: Bool
+        let isSideChat: Bool
         let isTUI: Bool
         var isMainLine: Bool { !isWorker }
+
+        /// After a rewind history_base names a segment, forked_from_id still names the thread.
+        var sideParent: String? {
+            guard isSideChat, !isWorker else { return nil }
+            return forkedFrom ?? base?.rollout
+        }
     }
 
     // MARK: - The rollout index
@@ -155,6 +162,7 @@ enum CodexTree {
                     parentThread: parent,
                     isWorker: parent != nil || subagent != nil
                         || (payload["thread_source"] as? String) == "subagent",
+                    isSideChat: CodexRollout.isSideChat(payload),
                     isTUI: CodexRollout.isTUI(payload))
     }
 
@@ -400,7 +408,8 @@ enum CodexTree {
                         // counter is what keeps the two numbering schemes on the same items.
                         guard isRealUserText(raw) else { continue }
                         defer { n += 1 }
-                        guard let t = cleanPrompt(raw) else { continue }
+                        // Keep the on-disk turn number in step with search and fork.
+                        guard !CodexRollout.isSideBoundary(raw), let t = cleanPrompt(raw) else { continue }
                         out.append(Turn(n: n, byte: lo, text: clip(t, SessionTreeBuilder.promptCap),
                                         answer: "", ts: ts, compactedBefore: compactionPending))
                         compactionPending = false

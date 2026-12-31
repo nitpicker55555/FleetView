@@ -505,6 +505,19 @@ enum WebDashboardPage {
   #tabs button{height:30px;background:transparent;border:0;color:var(--sub);border-radius:999px;padding:0 12px;
     font-size:12px;line-height:16px;font-weight:500;cursor:pointer;transition:background .15s,color .15s}
   #tabs button.on{background:var(--secondaryContainer);color:var(--onSecondaryContainer)}
+  #tabSide{display:none;align-items:center;gap:4px;font-variant-numeric:tabular-nums}
+  #term.hasSides:not(.termview) #tabSide{display:inline-flex}
+  #term.hasSides.arch #tabs{display:flex}
+  #term.hasSides.arch #tabTerm,#term.reading #tabTerm,#term.reading #popbtn,
+  #term.reading #inputbar,#term.reading #perm,#term.reading:not(.hasSides) #tabs,
+  #term.sideChat #sharebtn,#term.sideChat #tabTerm,#term.sideChat #popbtn,
+  #term.addressed:not(.termview) .terminalOnly,#term.addressed:not(.termview) #cutbar{display:none}
+  #sendbtn:disabled{opacity:.5;cursor:default}
+  #term.reading #chat{padding-bottom:calc(24px + env(safe-area-inset-bottom))}
+  @media (max-width:560px){
+    #term.hasSides:not(.termview) #tnetsig,#term.hasSides:not(.termview) #popbtn{display:none}
+    #term.hasSides #tabs button{padding:0 8px}
+  }
   /* conversation pane — plain scrollable chat, the reliable way to read history on a phone */
   /* pan-y: vertical scrolling stays the browser's, horizontal gestures come to us — which is both
      how the swipe-back below is possible and what stops Safari's own edge swipe leaving the page. */
@@ -1258,20 +1271,24 @@ enum WebDashboardPage {
   #pmsel svg.ic{flex:none}
   #term.pmcard #pmsel{display:inline-flex}
   #term.pmsq #pmsel{background:var(--secondaryContainer);color:var(--onSecondaryContainer)}
-  #pmmenu{display:none;position:absolute;z-index:9;top:calc(var(--padtop,0px) + var(--headh,54px) + 6px);
+  .threadmenu{display:none;position:absolute;z-index:9;top:calc(var(--padtop,0px) + var(--headh,54px) + 6px);
     right:8px;width:min(340px,calc(100% - 16px));max-height:min(70vh,520px);overflow:auto;padding:6px;
     background:var(--panel);border:1px solid var(--outlineVariant);border-radius:16px;
     box-shadow:0 8px 28px rgba(0,0,0,.28)}
-  #pmmenu.on{display:block}
-  #pmmenu .mh{font-size:12px;line-height:16px;color:var(--sub);padding:10px 12px 4px}
-  #pmmenu .mi{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:0 12px;border:0;
+  .threadmenu.on{display:block}
+  .threadmenu .mh{font-size:12px;line-height:16px;color:var(--sub);padding:10px 12px 4px}
+  .threadmenu .mi{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:0 12px;border:0;
     border-radius:12px;background:transparent;color:var(--text);font-size:14px;text-align:left;cursor:pointer}
-  #pmmenu .mi:hover{background:color-mix(in srgb,var(--text) 8%,transparent)}
-  #pmmenu .mi.on{background:var(--secondaryContainer);color:var(--onSecondaryContainer)}
-  #pmmenu .mi .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  #pmmenu .mi .n{flex:none;display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--sub);
+  .threadmenu .mi:hover{background:color-mix(in srgb,var(--text) 8%,transparent)}
+  .threadmenu .mi.on{background:var(--secondaryContainer);color:var(--onSecondaryContainer)}
+  .threadmenu .mi .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .threadmenu .mi .n{flex:none;display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--sub);
     font-variant-numeric:tabular-nums}
-  #pmmenu .mi.on .n{color:inherit}
+  .threadmenu .mi.on .n{color:inherit}
+  #sidemenu{right:max(8px,calc(50% - 440px));width:min(420px,calc(100% - 16px))}
+  #sidemenu .mi{padding:10px 12px;line-height:20px}
+  #sidemenu .available{flex:none;font-size:12px;color:var(--accent);font-weight:600}
+  #sidemenu .mi .nm{white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
   #pmmenu .mi .spin{width:10px;height:10px}
   #pmmenu .sep{height:1px;background:var(--outlineVariant);margin:4px 8px}
   /* A side question's thread takes the conversation's place; the composer stays and asks it. */
@@ -1333,7 +1350,8 @@ enum WebDashboardPage {
       <button id="pmsel" onclick="pmMenuToggle()" aria-haspopup="menu" data-i18n-title="pm.pick" data-i18n-aria="pm.pick"><span id="pmsellbl"></span><i data-ic="chevron-down" class="s14"></i></button>
       <button class="netsig tsig" id="tnetsig" onclick="netToast()" data-i18n-aria="net.aria"></button>
       <div id="tabs">
-        <button id="tabChat" class="on" onclick="setView('chat')" data-i18n="tab.chat"></button>
+        <button id="tabChat" class="on" onclick="convSide?pickSide(''):setView('chat')" data-i18n="tab.chat"></button>
+        <button id="tabSide" aria-haspopup="menu" aria-controls="sidemenu" aria-expanded="false" onclick="sideMenuToggle()"><span></span><i data-ic="chevron-down" class="s14"></i></button>
         <button id="tabTerm" onclick="setView('term')" data-i18n="tab.term"></button>
       </div>
       <button class="ib" id="sharebtn" onclick="openShare()" data-i18n-title="share.button" data-i18n-aria="share.button"><i data-ic="share"></i></button>
@@ -1342,7 +1360,8 @@ enum WebDashboardPage {
   </div>
   <div id="chat" class="on"><div id="chatnote" data-i18n="common.loading"></div></div>
   <div id="pmside"></div>
-  <div id="pmmenu" role="menu"></div>
+  <div id="pmmenu" class="threadmenu" role="menu"></div>
+  <div id="sidemenu" class="threadmenu" role="menu" data-i18n-aria="side.title"></div>
   <div id="stickyq"><div class="sq"></div></div>
   <button id="pwtab" onclick="togglePw(true)" data-i18n-title="pw.open" data-i18n-aria="pw.open"><i data-ic="list-ordered"></i></button>
   <div id="pside" role="dialog">
@@ -1404,8 +1423,8 @@ enum WebDashboardPage {
       <div class="tiles">
         <button class="tile" id="imgbtn" data-i18n-title="more.attachTitle"><span class="ti"><svg viewBox="0 0 24 24"><path d="M20 11.5l-8.1 8.1a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg></span><span class="tl" data-i18n="more.attach"></span></button>
         <button class="tile" onclick="closeDrawer();toggleBig()"><span class="ti"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-6.5 6.5M4 20l6.5-6.5"/></svg></span><span class="tl" id="bigLabel" data-i18n="more.editor"></span></button>
-        <button class="tile" onclick="closeDrawer();typeRaw('/')" data-i18n-title="keys.slash"><span class="ti ttxt">/</span><span class="tl" data-i18n="more.commands"></span></button>
-        <button class="tile" onclick="closeDrawer();key('Escape')" data-i18n-title="more.interruptTitle"><span class="ti ttxt">esc</span><span class="tl" data-i18n="more.interrupt"></span></button>
+        <button class="tile terminalOnly" onclick="closeDrawer();typeRaw('/')" data-i18n-title="keys.slash"><span class="ti ttxt">/</span><span class="tl" data-i18n="more.commands"></span></button>
+        <button class="tile terminalOnly" onclick="closeDrawer();key('Escape')" data-i18n-title="more.interruptTitle"><span class="ti ttxt">esc</span><span class="tl" data-i18n="more.interrupt"></span></button>
       </div>
     </div>
   </div>
@@ -1600,6 +1619,9 @@ const I18N={
     'toast.cantOpen':'打不开 {name}','toast.opened':'已打开 {name}',
     'tray.empty':'还没有收到文件',
     'tab.chat':'对话','tab.output':'输出','tab.term':'终端','term.popOut':'在新标签页打开终端','chat.jump':'跳到最新',
+    'side.open':'可对话','side.new':'新旁聊','side.placeholder':'发给当前旁聊','side.queued':'已排队',
+    'side.closed':'会话已切换或关闭，消息未发送','side.failed':'Codex 排队失败，请检查终端后重试',
+    'side.main':'主线','side.title':'Codex 旁聊 · /side','side.readOnly':'只读','side.gone':'这条旁聊已不可用，已返回主线。',
     'term.closed':'这个终端已经关闭',
     'term.closedHint':'它的会话已经不在了，所以 ttyd 的“按 ⏎ 重连”接不上任何东西。回到看板点这张卡片可以重新打开，并接着原来的对话。',
     'term.noMac':'连不上 Mac','term.noMacHint':'看板本身有回应，所以这通常只是网络暂时不稳。',
@@ -1756,6 +1778,9 @@ const I18N={
     'toast.cantOpen':'Couldn’t open {name}','toast.opened':'Opened {name}',
     'tray.empty':'No files received yet',
     'tab.chat':'Chat','tab.output':'Output','tab.term':'Terminal','term.popOut':'Open the terminal in a new tab','chat.jump':'Jump to latest',
+    'side.open':'Open','side.new':'New side chat','side.placeholder':'Message this side chat','side.queued':'Queued',
+    'side.closed':'Conversation changed or closed. Message not sent.','side.failed':'Could not queue in Codex. Check the terminal and retry.',
+    'side.main':'Main','side.title':'Codex side chats · /side','side.readOnly':'Read only','side.gone':'This side chat is unavailable. Back on the main thread.',
     'term.closed':'This terminal has been closed',
     'term.closedHint':'Its session is gone, so ttyd’s “Press ⏎ to Reconnect” has nothing to attach to. Go back to the board and tap this card to reopen it and carry on with the conversation.',
     'term.noMac':'Can’t reach the Mac','term.noMacHint':'The board itself is answering, so this is usually just a brief network hiccup.',
@@ -2157,6 +2182,9 @@ function showCached(c){
   el.dataset.sig='';
   stickBottom=false; flyNext=true;     // where it lands is pendingPos's to say
   curInfo=Object.assign({},c.info,{status:'',pendingTool:'',pendingText:''});
+  // A cached transcript cannot say whether its side chat is still open.
+  if(convSide) delete curInfo.queueThread;
+  if(!convSides.length) convSides=(curInfo.sides||[]).map(s=>({...s,open:false}));
   document.getElementById('stickyq').classList.remove('on');
   document.getElementById('perm').classList.remove('on');
   convMerge(c);
@@ -2217,11 +2245,11 @@ function settleAt(el,at){
 function saveDraft(){
   if(!curId)return;
   const v=document.getElementById('inputtext').value;
-  cardPut(DRAFT_KEY,curId,v?{v}:null);
+  cardPut(DRAFT_KEY,convKey(curId),v?{v}:null);
 }
-function loadDraft(id){
+function loadDraft(){
   const ta=document.getElementById('inputtext');
-  ta.value=(cardMap(DRAFT_KEY)[id]||{}).v||'';
+  ta.value=(cardMap(DRAFT_KEY)[convKey(curId)]||{}).v||'';
   autoGrow(ta); syncSendBtn();
 }
 ['wheel','touchstart','keydown','mousedown'].forEach(ev=>
@@ -2269,18 +2297,21 @@ function unlockBoard(){
 /* `arch`: a row of a project's removed cards — its conversation, read only (see openArch). */
 function openTerm(id,name,from,arch){
   if(from&&!document.body.classList.contains('locked')) boardFrom={id,key:boardCardKey(from)};
-  if(curId&&curId!==id) saveDraft();                       // leaving one card for another
+  if(curId) saveDraft();                       // leaving one card for another
   dropChatWait();
   endPick(); closeShare();
   curId=id;curUrl='';termLoaded=false;chatFails=0;termGone=false;
-  convArch=arch?arch.id:''; convReset(); syncAt=0; syncSent=0; pwReset();
+  convArch=arch?arch.id:'';
+  const card=state?.terminals?.find(t=>t.id===id);
+  convClosed=!arch&&card?.canOpen===false&&canReadCodex(card);
+  convReset();
   document.getElementById('term').classList.toggle('arch',!!convArch);
   // Shown before anything is drawn into it: a pane that is not laid out cannot be scrolled.
   document.getElementById('term').classList.add('show');
   pendingPos={bottom:true}; settle=null; liveSeen=false;
   const cached=cacheGet(convKey(id));
   if(cached&&cached.messages&&cached.messages.length) showCached(cached); else showSkeleton();
-  loadDraft(id);
+  loadDraft();
   document.getElementById('termname').textContent=name;
   document.getElementById('termframe').src='about:blank';
   closeDrawer(); showTermHead();            // every conversation opens with its header and no drawer
@@ -2288,7 +2319,7 @@ function openTerm(id,name,from,arch){
   syncViewport();
   requestAnimationFrame(syncViewport);     // re-measure once the lock has taken effect
   renderPresets();          // latest Notes as quick-commands
-  if(!convArch) beaconSelect(id,'chat');
+  if(!convReadOnly()) beaconSelect(id,'chat');
   setView('chat');          // reading history is the common remote case
   termSyncHash();
   // Next frame, so the panes have their real heights and the ceiling is measured against those.
@@ -2377,7 +2408,7 @@ function closeTerm(){
   document.getElementById('termerr').classList.remove('on');
   endPick(); closeShare();
   curId='';termLoaded=false;stopChatPoll();pendingPos=null;settle=null;
-  convArch=''; convReset(); pwReset(); document.getElementById('term').classList.remove('arch');
+  convArch=''; convClosed=false; convReset(); document.getElementById('term').classList.remove('arch');
   beaconSelect('','');
   termSyncHash();
 }
@@ -2394,6 +2425,7 @@ function setView(v){
     v='chat';
   }
   curView=v;
+  syncSendBtn();
   document.getElementById('term').classList.toggle('termview',v==='term');
   document.getElementById('tabChat').classList.toggle('on',v==='chat');
   document.getElementById('tabTerm').classList.toggle('on',v==='term');
@@ -2503,7 +2535,7 @@ function startChatPoll(){stopChatPoll(false);chatTimer=poll(loadChat,1000,false)
 /* A wait left behind holds one of the six connections a browser allows a host until it times out;
    leaving the chat, or the card, lets it go. */
 function stopChatPoll(drop=true){if(chatTimer){clearInterval(chatTimer);chatTimer=null;} if(drop) dropChatWait();}
-function dropChatWait(){ if(chatCtl){ chatCtl.abort(); chatCtl=null; } chatInflight=''; }
+function dropChatWait(){ if(chatCtl){ chatCtl.abort(); chatCtl=null; } }
 const CHAT_WAIT=25;
 let chatTag='', chatCtl=null;
 let srvStatus='';                 // the card's status as the Mac last gave it: curInfo's may be markSent's guess
@@ -2515,12 +2547,96 @@ let srvStatus='';                 // the card's status as the Mac last gave it: 
    from an older FleetView: then the window is all there is, as before. */
 const CONV_MAX=2000;
 let convAll=[], convSrc='', convMore=null, olderBusy=false, olderFailed=false, convArch='';
-function convReset(){ convAll=[]; convSrc=''; convMore=null; olderBusy=false; olderFailed=false; chatTag=''; srvStatus=''; bodies.clear(); }
-/* A removed card is read through the drawer's id; it has no terminal for `id` to name. */
-function convURL(id){
-  return convArch?'/conversation?arch='+encodeURIComponent(convArch):'/conversation?id='+encodeURIComponent(id);
+let convSide='', convSides=[], convClosed=false, convEpoch=0, mainReading=null;
+function canReadCodex(t){ return t.agent==='codex'&&!!t.transcript; }
+function convReadOnly(){ return !!(convArch||convClosed||(convSide&&curInfo.queueThread!==convSide)); }
+function addressedChat(){ return !!convSide||(curView==='chat'&&!!curInfo.queueThread); }
+/* Different /side threads on one card all have the same curId. Invalidate outstanding
+   page, wheel and tool requests even if the reader switches straight back. */
+function convReset(side=null){
+  convEpoch++;
+  curInfo={}; sentAt=0;
+  convAll=[]; convSrc=''; convMore=null; olderBusy=false; olderFailed=false; gapBusy=false;
+  chatTag=''; srvStatus=''; syncAt=0; syncSent=0; bodies.clear(); bodyBusy.clear();
+  pwBusy=false; hitAt=null; pwReset();
+  if(side===null){ convSides=[]; mainReading=null; }
+  convSide=side||'';
+  sideMenu(false);
+  const term=document.getElementById('term');
+  term.classList.toggle('sideChat',!!convSide);
+  fitPlaceholder();
+  paintSides();
 }
-function convKey(id){ return convArch?'arch:'+id:id; }
+/* A removed card is read through the drawer's id; it has no terminal for `id` to name. */
+function convParams(id){
+  const card=convArch?'arch='+encodeURIComponent(convArch):'id='+encodeURIComponent(id);
+  return card+(convSide?'&side='+encodeURIComponent(convSide):'');
+}
+function convURL(id){ return '/conversation?'+convParams(id); }
+function convKey(id){ return (convArch?'arch:':'')+id+(convSide?':side:'+convSide:''); }
+
+function paintSides(){
+  const current=convSides.find(s=>s.id===convSide);
+  const button=document.getElementById('tabSide');
+  const main=document.getElementById('tabChat');
+  const visible=!!(convSides.length||convSide);
+  const term=document.getElementById('term');
+  term.classList.toggle('hasSides',visible);
+  term.classList.toggle('addressed',!!curInfo.queueThread);
+  const reading=!!(convClosed||(convSide&&convReadOnly()));
+  if(term.classList.contains('reading')!==reading){
+    term.classList.toggle('reading',reading);
+    const ta=document.getElementById('inputtext');
+    if(reading){ ta.blur(); closeDrawer(); } else autoGrow(ta);
+    placeJump();
+  }
+  main.classList.toggle('on',!convSide&&curView==='chat');
+  main.textContent=visible?tr('side.main'):tr(curInfo.shell?'tab.output':'tab.chat');
+  if(!visible){ sideMenu(false); return; }
+  button.classList.toggle('on',!!convSide);
+  button.querySelector('span').textContent='/side '+(current?ftrigTime(current.started):convSides.length);
+  button.title=current?(current.title||tr('side.new')):tr('side.title');
+  const menu=document.getElementById('sidemenu');
+  if(!menu.classList.contains('on')) return;
+  const rows=convSides.map(s=>'<button class="mi'+(s.id===convSide?' on':'')+'" role="menuitemradio" aria-checked="'+(s.id===convSide)+
+    '" data-side="'+att(s.id)+'"><span class="n">'+esc(ftrigTime(s.started))+'</span><span class="nm">'+esc(s.title||tr('side.new'))+'</span>'+
+    (s.open?'<span class="available">'+tr('side.open')+'</span>':'')+'</button>');
+  const html='<div class="mh">'+esc(tr('side.title'))+'</div>'+rows.join('');
+  if(menu.innerHTML!==html) menu.innerHTML=html;
+}
+function sideMenu(on){
+  document.getElementById('sidemenu').classList.toggle('on',on);
+  document.getElementById('tabSide').setAttribute('aria-expanded',String(on));
+  if(on) paintSides();
+}
+function sideMenuToggle(){
+  const menu=document.getElementById('sidemenu');
+  sideMenu(!menu.classList.contains('on'));
+  if(menu.classList.contains('on')) (menu.querySelector('.on')||menu.querySelector('button'))?.focus();
+}
+document.getElementById('sidemenu').addEventListener('click',e=>{
+  const item=e.target.closest('[data-side]');
+  if(item) pickSide(item.dataset.side);
+});
+document.addEventListener('keydown',e=>{ if(e.key==='Escape') sideMenu(false); });
+function pickSide(side){
+  sideMenu(false);
+  if(side===convSide) return;
+  const chat=document.getElementById('chat');
+  if(!convSide){
+    mainReading={messages:convAll, info:{...curInfo,more:convMore}, position:readingAt(chat)};
+  }
+  dropChatWait(); endPick(); closeShare(); closeDrawer(); msgMenuClose(); togglePw(false);
+  document.getElementById('inputtext').blur();
+  saveDraft();
+  convReset(side);
+  const cached=side?cacheGet(convKey(curId)):mainReading;
+  if(!side) mainReading=null;
+  pendingPos=cached?.position||{bottom:true}; settle=null; liveSeen=false; chatFails=0;
+  showTermHead();
+  if(cached?.messages?.length) showCached(cached); else { showSkeleton(); renderInfo(curInfo); }
+  loadDraft(); placeJump(); loadChat();
+}
 /* What the poll asks for. It used to be the last 150 messages every 3 s, whatever was already on
    screen — ~300 KB for a busy session, which on a phone at 11 KB/s (Tailscale from a hotspot,
    2026-11-13) took 26 s a poll, past the 12 s deadline: the link never emptied and a card with no
@@ -2572,13 +2688,13 @@ let gapBusy=false;
 async function fillGap(after,from){
   if(gapBusy) return;
   gapBusy=true;
-  const want=curId;
+  const want=curId, epoch=convEpoch;
   try{
     for(let n=0;n<20;n++){
       const r=await fetch(convURL(want)+'&slim=1&limit=150&before='+from,{cache:'no-store',timeout:30000});
       if(!r.ok) break;
       const j=await r.json();
-      if(want!==curId) return;
+      if(epoch!==convEpoch) return;
       const all=j.messages||[], page=all.filter(m=>typeof m.at==='number'&&m.at>after&&m.at<from);
       const i=convAll.findIndex(m=>m.at>=from);
       if(!page.length||i<0) break;
@@ -2587,9 +2703,9 @@ async function fillGap(after,from){
       // Back as far as what was already here, or as far as there is.
       if(all.length>page.length||!(j.info&&j.info.more)) break;
     }
-    if(want===curId) renderChat(convAll);
+    if(epoch===convEpoch) renderChat(convAll);
   }catch(e){}
-  finally{ gapBusy=false; }
+  finally{ if(epoch===convEpoch) gapBusy=false; }
 }
 function topHTML(){
   if(convMore===null||!convAll.length) return '';
@@ -2604,21 +2720,21 @@ function paintTop(){ const t=document.getElementById('chattop'); if(t) t.innerHT
    it was while the list grows above it. */
 async function loadOlder(quiet){
   if(olderBusy||!curId||!convMore||!convAll.length||typeof convAll[0].at!=='number') return;
-  const want=curId, before=convAll[0].at;
+  const want=curId, epoch=convEpoch, before=convAll[0].at;
   olderBusy=true; olderFailed=false; paintTop();
   try{
     const r=await fetch(convURL(want)+'&slim=1&limit=100&before='+before,{cache:'no-store',timeout:30000});
     if(!r.ok) throw new Error('HTTP '+r.status);
     const j=await r.json();
     // Moved on, or a poll redrew the list from further back while this was out.
-    if(want!==curId||!convAll.length||convAll[0].at!==before) return;
+    if(epoch!==convEpoch||!convAll.length||convAll[0].at!==before) return;
     const page=(j.messages||[]).filter(m=>typeof m.at==='number'&&m.at<before);
     convAll=page.concat(convAll);
     convMore=page.length>0&&!!(j.info&&j.info.more);
     olderBusy=false;
     if(!quiet) renderChat(convAll);
-  }catch(e){ if(want===curId) olderFailed=true; }
-  finally{ olderBusy=false; if(want===curId) paintTop(); }
+  }catch(e){ if(epoch===convEpoch) olderFailed=true; }
+  finally{ if(epoch===convEpoch){ olderBusy=false; paintTop(); } }
 }
 function maybeOlder(){
   const el=document.getElementById('chat');
@@ -2646,7 +2762,7 @@ function pwFromLoaded(){
 }
 async function pwLoad(first){
   if(!curId||pwBusy) return;
-  const want=curId;
+  const want=curId, epoch=convEpoch;
   pwBusy=true;
   if(first&&!pwList.length) document.getElementById('pwheel').innerHTML='<div id="pwnote">'+tr('pw.loading')+'</div>';
   let list=null;
@@ -2655,8 +2771,8 @@ async function pwLoad(first){
     const j=await r.json();
     if(Array.isArray(j.prompts)) list=j.prompts;
   }catch(e){}
+  if(epoch!==convEpoch) return;
   pwBusy=false;
-  if(want!==curId) return;
   if(!list) list=pwFromLoaded();
   const stay=pwSel>=0&&pwList[pwSel]?pwList[pwSel].at:null;
   pwList=list;
@@ -2747,15 +2863,15 @@ document.getElementById('pwheel').addEventListener('keydown',e=>{
    it to just under the header — where the floating prompt bar steps aside for it — and mark it. */
 async function pwJump(i){
   const p=pwList[i]; if(!p||!curId) return;
-  const want=curId, el=document.getElementById('chat');
+  const epoch=convEpoch, el=document.getElementById('chat');
   pwAt=i; pwPaintDet();
   try{
-    for(let n=0;n<80&&curId===want&&convAll.length&&convAll[0].at>p.at;n++){
+    for(let n=0;n<80&&epoch===convEpoch&&convAll.length&&convAll[0].at>p.at;n++){
       if(olderBusy){ await new Promise(r=>setTimeout(r,120)); continue; }
       if(!convMore||olderFailed) break;
       await loadOlder(true);
     }
-    if(curId!==want) return;
+    if(epoch!==convEpoch) return;
     renderChat(convAll);
     // The bubble it is in: the last message at or before it — a prompt can share a bubble with
     // what was said just before it.
@@ -2774,7 +2890,7 @@ async function pwJump(i){
     setTimeout(()=>{ if(performance.now()>=hitUntil){ hitAt=null;
       const n=document.querySelector('#chat .msg.hit'); if(n) n.classList.remove('hit'); } },1650);
   }finally{
-    if(pwAt===i){ pwAt=-1; pwPaintDet(); }
+    if(epoch===convEpoch&&pwAt===i){ pwAt=-1; pwPaintDet(); }
   }
 }
 /* Reopened as it was left on this device. */
@@ -2790,6 +2906,7 @@ document.addEventListener('click',e=>{
     document.getElementById('tray').classList.remove('on'); closed=true; }
   if(document.getElementById('projs').classList.contains('on')&&!inside('projs','projbtn')){ closeProjects(); closed=true; }
   if(document.getElementById('pmmenu').classList.contains('on')&&!inside('pmmenu','pmsel')){ pmMenu(false); closed=true; }
+  if(document.getElementById('sidemenu').classList.contains('on')&&!inside('sidemenu','tabSide')){ sideMenu(false); closed=true; }
   if(msgMenuIsOpen()&&!inside('msgmenu')){ msgMenuClose(); closed=true; }
   if(closed){ e.preventDefault(); e.stopPropagation(); }
 },true);
@@ -2834,11 +2951,9 @@ function showChatError(msg){
 /* One fetch per card at a time. Opening a card fetches at once and starts the 3 s poll, whose own
    guard knows nothing of that first fetch — on a slow line the poll asked again before the first
    answer came, for the same first page. */
-let chatInflight='';
 async function loadChat(){
-  if(!curId||chatInflight===curId||document.hidden)return;
+  if(!curId||chatCtl||document.hidden)return;
   const want=curId, seq=++syncSeq;
-  chatInflight=want;
   syncSent=performance.now();
   // Holding a list and the tag of the answer it came from, the chat waits for the next change.
   const tag=convAll.length?chatTag:'', wait=tag?CHAT_WAIT:0;
@@ -2847,11 +2962,12 @@ async function loadChat(){
   try{
     const r=await fetch(convURL(want)+convQuery()+'&slim=1'+(wait?'&wait='+wait:''),{cache:'no-store',signal:ctl.signal,
       headers:tag?{'If-None-Match':tag}:{},timeout:wait?(wait+15)*1000:undefined});
-    if(want!==curId)return 0;
+    if(ctl!==chatCtl)return 0;
+    if(r.status===404&&convSide){ pickSide(''); toast(tr('side.gone')); return; }
     if(r.status===304){                                              // nothing new while it waited
       chatFails=0; syncAt=Date.now();
       // Nothing new includes the status: 'running' was our guess, and what was sent started nothing.
-      if(sentAt&&performance.now()-sentAt>4000){
+      if(sentAt&&!convReadOnly()&&performance.now()-sentAt>4000){
         sentAt=0;
         if(curInfo.status!==srvStatus){ curInfo.status=srvStatus; renderChat(convAll); renderInfo(curInfo); syncSendBtn(); }
       }
@@ -2862,12 +2978,13 @@ async function loadChat(){
     const tH=performance.now();
     const j=await r.json();
     used=performance.now()-tH;
-    if(want!==curId)return;           // you switched terminals while this was in flight
+    if(ctl!==chatCtl)return;
     chatTag=r.headers.get('ETag')||'';
     chatFails=0; syncAt=Date.now();
     curInfo=j.info||{};
     srvStatus=curInfo.status||'';
-    if(sentAt){                       // hold 'running' until the hook catches up, then let go
+    convSides=curInfo.sides||[];
+    if(sentAt&&!convReadOnly()){       // hold 'running' until the hook catches up, then let go
       if(performance.now()-sentAt>4000||curInfo.status!=='idle') sentAt=0;
       else curInfo.status='working';
     }
@@ -2889,14 +3006,13 @@ async function loadChat(){
     syncSendBtn();
     return used;
   }catch(e){
-    if(want!==curId||ctl.signal.aborted&&chatCtl!==ctl)return;
+    if(ctl!==chatCtl)return;
     chatTag='';
     // One miss is a blip and not worth a message; two in a row (≈6s) is a state you should be told
     // about. Polling continues either way, so this clears itself the moment a request succeeds.
     if(++chatFails>=2) showChatError(tr('chat.loadFailed',{err:e.message||e}));
   }finally{
     if(chatCtl===ctl) chatCtl=null;
-    if(chatInflight===want) chatInflight='';
     if(seq===syncSeq){ syncSent=0; if(want===curId) paintSync(); }
   }
 }
@@ -3034,9 +3150,10 @@ async function renderShell(){
 /* model / permission-mode / context-window strip */
 function renderInfo(i){
   const el=document.getElementById('sinfo');
-  document.getElementById('tabChat').textContent=tr((i&&i.shell)?'tab.output':'tab.chat');   // shell has no chat
+  paintSides();
   syncShareBtn();                                                                   // nor anything to share
   let h='<span class="sync" id="syncchip"></span>';
+  if(convSide||convClosed) h+='<span class="chip">'+tr(convReadOnly()?'side.readOnly':'side.open')+'</span>';
   if(convArch) h+='<span class="chip">'+tr('arch.chip')+'</span>';
   if(!i||(!i.model&&!i.contextTokens&&!i.status)){el.innerHTML=h;paintSync();return;}
   // Chat had no sign of whether the agent was actually working — the transcript just stopped growing.
@@ -3071,7 +3188,7 @@ function renderInfo(i){
 /* the agent is blocked on a decision → real buttons instead of guessing a digit */
 function renderPerm(i){
   const el=document.getElementById('perm');
-  if(!i||!i.options||!i.options.length){ el.classList.remove('on'); el.innerHTML=''; return; }
+  if(convReadOnly()||addressedChat()||!i||!i.options||!i.options.length){ el.classList.remove('on'); el.innerHTML=''; return; }
   el.innerHTML='<div class="q">'+esc(i.question||tr('perm.default'))+'</div>'+
     (i.pendingTool?'<div class="what">'+esc(i.pendingTool)+(i.pendingText?' · '+esc(i.pendingText):'')+'</div>':'')+
     '<div class="opts">'+i.options.map(o=>'<button data-n="'+esc(o.n)+'">'+esc(o.n)+'. '+esc(o.label)+'</button>').join('')+'</div>';
@@ -3079,7 +3196,7 @@ function renderPerm(i){
 }
 document.getElementById('perm').addEventListener('click',e=>{
   const b=e.target.closest?e.target.closest('button[data-n]'):null;
-  if(!b||!curId)return;
+  if(!b||!curId||convReadOnly()||addressedChat())return;
   fetch('/type?id='+encodeURIComponent(curId)+'&enter=1&text='+encodeURIComponent(b.dataset.n));
   document.getElementById('perm').classList.remove('on');
   setTimeout(loadChat,700);
@@ -3087,7 +3204,8 @@ document.getElementById('perm').addEventListener('click',e=>{
 /* empty box while the agent works → Stop; typed text → Send (queues, doesn't interrupt) */
 function syncSendBtn(){
   const btn=document.getElementById('sendbtn'), ta=document.getElementById('inputtext');
-  const stop=!ta.value.trim() && curInfo && curInfo.status==='working';
+  btn.disabled=addressedChat()&&!ta.value.trim();
+  const stop=!addressedChat()&&!ta.value.trim()&&curInfo.status==='working';
   btn.textContent=tr(stop?'composer.stop':'composer.send');
   btn.style.background=stop?'var(--errorContainer)':'var(--accent)';
   btn.style.color=stop?'var(--onErrorContainer)':'var(--onAccent)';
@@ -3297,13 +3415,13 @@ const bodies=new Map(), bodyBusy=new Set();
 async function loadBody(node){
   const m=convMsgAt(node);
   if(!m||!m.lazy||bodies.has(m.at)||bodyBusy.has(m.at)||!curId) return;
-  const want=curId, at=m.at;
+  const want=curId, epoch=convEpoch, at=m.at;
   bodyBusy.add(at);
   try{
     const r=await fetch(convURL(want)+'&limit=1&before='+(at+0.0005),{cache:'no-store',timeout:30000});
     const j=await r.json();
     const x=(j.messages||[]).find(y=>y.at===at);
-    if(want!==curId||!x) return;
+    if(epoch!==convEpoch||!x) return;
     bodies.set(at,{detail:x.detail,output:x.output,edits:x.edits,patch:x.patch,images:x.images||m.images});
     const cur=document.querySelector('#chat .msg[data-at="'+at+'"]');
     if(!cur) return;
@@ -3312,7 +3430,7 @@ async function loadBody(node){
     const fresh=document.querySelector('#chat .msg[data-at="'+at+'"]');
     if(fresh&&open) fresh.classList.add('open');
   }catch(e){}
-  finally{ bodyBusy.delete(at); }
+  finally{ if(epoch===convEpoch) bodyBusy.delete(at); }
 }
 /* ---------- a held prompt: Edit from here ----------
    Holding one of your own prompts (right-click with a mouse) opens a menu; "Edit from here" takes
@@ -3331,10 +3449,10 @@ function msgMenuOpen(node,x,y){
   if(!m||m.role!=='user'||m.kind!=='text'||m.queued||m.sub) return;
   mmMsg=m;
   const st=(curInfo||{}).status||'';
-  const can=!convArch&&!(curInfo||{}).shell&&st==='idle';
+  const can=!convReadOnly()&&!addressedChat()&&!(curInfo||{}).shell&&st==='idle';
   const why=st==='working'?tr('rw.menuBusy'):st==='needsYou'?tr('rw.menuWait'):tr('rw.menuSub');
   const el=document.getElementById('msgmenu');
-  el.innerHTML=(convArch?'':'<button data-mm="rewind"'+(can?'':' disabled')+'>'+ic('undo-2','s16')+
+  el.innerHTML=(convReadOnly()||addressedChat()?'':'<button data-mm="rewind"'+(can?'':' disabled')+'>'+ic('undo-2','s16')+
       '<span>'+esc(tr('rw.menu'))+'<small>'+esc(why)+'</small></span></button>')+
     '<button data-mm="copy">'+ic('copy','s16')+'<span>'+esc(tr('chat.copy'))+'</span></button>';
   el.classList.add('on');
@@ -3405,8 +3523,8 @@ function noteRewound(from,to){
 }
 const squeezeText=t=>String(t||'').replace(/[\s│]/g,'');
 async function rewindTo(m){
-  if(!curId||convArch||!confirm(tr('rw.confirm'))) return;
-  const want=curId, key=squeezeText(m.text);
+  if(!curId||convReadOnly()||addressedChat()||!confirm(tr('rw.confirm'))) return;
+  const want=curId, epoch=convEpoch, key=squeezeText(m.text);
   // Which of the prompts with this text, counted back from the latest — the way Rewind counts.
   let nth=0;
   for(let i=convAll.length-1;i>=0;i--){
@@ -3422,7 +3540,7 @@ async function rewindTo(m){
                         {cache:'no-store',timeout:120000});
     j=await r.json();
   }catch(e){ j={ok:false,error:(e&&e.message)||'network'}; }
-  if(want!==curId){ toast(j&&j.ok?tr('rw.done'):tr('rw.err.other',{e:(j&&j.error)||'?'}),2500); return; }
+  if(epoch!==convEpoch){ toast(j&&j.ok?tr('rw.done'):tr('rw.err.other',{e:(j&&j.error)||'?'}),2500); return; }
   if(!j||!j.ok){
     const k='rw.err.'+(j&&j.error);
     toast(['busy','notIdle','draft','notFound'].includes(j&&j.error)?tr(k):tr('rw.err.other',{e:(j&&j.error)||'?'}),4000);
@@ -3514,7 +3632,7 @@ function msgHTML(m){
 function imgsHTML(m){
   if(!m.images||!m.images.length) return '';
   return '<div class="imgs">'+m.images.map(im=>'<img loading="lazy" decoding="async" alt="" data-full="1" src="'+
-    att('/conversation/image?'+(convArch?'arch='+encodeURIComponent(convArch):'id='+encodeURIComponent(curId))+
+    att('/conversation/image?'+convParams(curId)+
         '&at='+im.at+'&n='+im.n+'&s='+encodeURIComponent(convSrc||''))+'">').join('')+'</div>';
 }
 function openLightbox(src){
@@ -3543,7 +3661,7 @@ function renderChat(msgs,note){
   chatMsgs=msgs;
   if(!msgs.length){                    // the first thing said to a new agent waits here to be recorded
     el.dataset.sig='';
-    el.innerHTML=outbox.some(o=>o.owner===curId)?'':'<div id="chatnote">'+esc(note||tr('chat.empty'))+'</div>';
+    el.innerHTML=!convReadOnly()&&outbox.some(o=>o.owner===convKey(curId))?'':'<div id="chatnote">'+esc(note||tr('chat.empty'))+'</div>';
     placeSent(el);
     updateStickyPrompt();
     return;
@@ -3567,7 +3685,7 @@ function renderChat(msgs,note){
     if(n.dataset.k&&open.has(n.dataset.k)){ n.classList.add('open'); loadBody(n); }
   });
   tagPicks(el,msgs);
-  reconcileSent(el,msgs);
+  if(!convReadOnly()) reconcileSent(el,msgs);
   if(hitAt&&performance.now()<hitUntil){ const n=el.querySelector('.msg[data-at="'+hitAt+'"]'); if(n) n.classList.add('hit'); }
   if(flyNext){                       // only when the conversation is first put on screen
     flyNext=false;
@@ -3832,12 +3950,12 @@ function shareDoc(msgs,card,whole){
     '<footer class="foot"><div class="wrap">'+logo+'<span>'+esc(tr('share.docFooter'))+' · '+esc(at(new Date()))+'</span></div></footer>'+
     '</body></html>';
 }
-async function key(k){if(!curId)return;try{await fetch('/key?id='+curId+'&k='+encodeURIComponent(k));}catch(e){}}
+async function key(k){if(!curId||convReadOnly()||addressedChat())return;try{await fetch('/key?id='+curId+'&k='+encodeURIComponent(k));}catch(e){}}
 /* A literal character rather than a key name — tmux `send-keys -l` takes text, and "/" is not in the
    named-key allowlist anyway. It gets its own button because a slash is what opens an agent's
    command menu and phone keyboards bury it a layer down. No Enter: the menu opens on the character
    and you pick from it. */
-async function typeRaw(s){if(!curId)return;
+async function typeRaw(s){if(!curId||convReadOnly()||addressedChat())return;
   try{await fetch('/type?id='+encodeURIComponent(curId)+'&text='+encodeURIComponent(s));}catch(e){}}
 async function scrollTerm(dir){if(!curId)return;try{await fetch('/scroll?id='+curId+'&dir='+dir);}catch(e){}}
 
@@ -3980,7 +4098,7 @@ function autoHide(scroller,target,cls,limit,skip){
 }
 const showTermHead=autoHide(document.getElementById('chat'),document.getElementById('term'),'headhide',
   ()=>document.getElementById('thead').offsetHeight,
-  ()=>curView!=='chat');
+  ()=>curView!=='chat'||document.getElementById('sidemenu').classList.contains('on'));
 const showBoardHead=autoHide(window,document.querySelector('body > header'),'hide',
   ()=>document.getElementById('panel').offsetHeight+document.querySelector('body > header').offsetHeight,
   // Parked behind the overlay, dragging a card, or with the files tray open under it: stay put.
@@ -4074,7 +4192,7 @@ function autoGrow(ta){
    560px line the expanded composer uses, so "this is a phone" is decided in one place. */
 const NARROW=matchMedia('(max-width:560px)');
 function fitPlaceholder(){
-  document.getElementById('inputtext').placeholder=pmSideOpen()?tr('pm.askPh',{name:pmKeyName(pmKey)})
+  document.getElementById('inputtext').placeholder=convSide?tr('side.placeholder'):pmSideOpen()?tr('pm.askPh',{name:pmKeyName(pmKey)})
     :tr(NARROW.matches?'composer.placeholderShort':'composer.placeholder');
 }
 NARROW.addEventListener('change',fitPlaceholder);
@@ -4119,24 +4237,24 @@ applyTaFont();
   g.addEventListener('pointercancel',end);
 })();
 async function sendText(){
-  if(!curId)return;
+  if(!curId||convReadOnly())return;
   if(document.getElementById('cutbar').classList.contains('on')) cutDone();
-  if(pmSideOpen()){ pmAskSend(); return; }
+  if(!convSide&&pmSideOpen()){ pmAskSend(); return; }
   const ta=document.getElementById('inputtext');const t=ta.value;
   /* An empty box while the agent works means Stop; anything you typed is a message, always. The
      button label can be a poll behind the terminal, and letting it decide here meant a typed
      message interrupted the turn instead of sending — so it took two taps. */
+  if(addressedChat()&&!t.trim()) return;
   if(!t){ key(document.getElementById('sendbtn').dataset.stop?'Escape':'Enter'); return; }
-  if(convArch) return;               // a removed card has no terminal to type into
   closeDrawer();
-  const owner=curId;
+  const owner=convKey(curId);
   // Sending the same words again replaces the copy that failed, rather than standing beside it.
   for(const o of outbox) if(o.owner===owner&&o.state==='failed'&&o.flat===flatText(t)) dropSent(o);
   ta.value='';autoGrow(ta);saveDraft();pendingPos=null;
   const o=showSent(t,owner);         // don't wait a round trip to acknowledge the send
   stickBottom=true; jumpLatest();    // follow your own message down, wherever you were reading
   // The hook is a beat behind; don't sit on 'idle' meanwhile. A shell or a /command starts no turn.
-  if(o.cmd!=='shell'&&o.cmd!=='slash') markSent(); else syncSendBtn();
+  if(!o.thread&&o.cmd!=='shell'&&o.cmd!=='slash') markSent(); else syncSendBtn();
   setTimeout(loadChat,400);
   deliver(o);
 }
@@ -4357,7 +4475,7 @@ function uploadOne(f,label){
 async function attachFiles(files){
   const list=[...files];
   if(!list.length)return;
-  const owner=curId;                 // an upload outlasts a switch to another card
+  const card=curId, owner=convKey(card);     // an upload may outlast a switch to another chat
   const btn=document.getElementById('imgbtn');
   // The attach control is a tile now; only its label changes, or the icon would be wiped with it.
   const lab=btn.querySelector('.tl')||btn;
@@ -4382,10 +4500,10 @@ async function attachFiles(files){
   if(lab.textContent==='…') lab.textContent=was;
   if(!paths.length) return;
   const text=paths.join(' ')+' ';
-  if(curId===owner){ insertAtCursor(document.getElementById('inputtext'),text); saveDraft(); return; }
+  if(convKey(curId)===owner){ insertAtCursor(document.getElementById('inputtext'),text); saveDraft(); return; }
   const d=(cardMap(DRAFT_KEY)[owner]||{}).v||'';
   cardPut(DRAFT_KEY,owner,{v:d+(d&&!/\s$/.test(d)?' ':'')+text});
-  const term=((state&&state.terminals)||[]).find(x=>x.id===owner);
+  const term=((state&&state.terminals)||[]).find(x=>x.id===card);
   toast(tr('toast.attachedTo',{name:term?term.name:owner.slice(0,8)}),2400);
 }
 /* Land the path where the cursor is, so a caption typed around it survives. */
@@ -4462,8 +4580,10 @@ function notAMessage(text){
   return srvStatus!=='working'&&SLASH.test(text)?'slash':'';
 }
 function showSent(text,owner){
-  const o={id:Date.now().toString(36)+Math.random().toString(36).slice(2,8), owner, text,
-           flat:flatText(text), src:convSrc, base:sentBase(), had:0, ms:Date.now(), cmd:notAMessage(text),
+  // Capture the destination once. A retry can run after switching back to the main chat.
+  const thread=addressedChat()?curInfo.queueThread:'';
+  const o={params:convParams(curId), thread, id:Date.now().toString(36)+Math.random().toString(36).slice(2,8), owner, text,
+           flat:flatText(text), src:convSrc, base:sentBase(), had:0, ms:Date.now(), cmd:thread?'':notAMessage(text),
            state:'sending', doneAt:0, tries:0, node:document.createElement('div')};
   o.had=heardAt(o,convAll).length;
   o.node.className='msg user sending';
@@ -4472,7 +4592,7 @@ function showSent(text,owner){
   outbox.push(o);
   paintSent(o);
   const el=document.getElementById('chat');
-  if(el.classList.contains('on')&&owner===curId){
+  if(el.classList.contains('on')&&owner===convKey(curId)){
     const bar=el.querySelector('.runbar');
     bar?el.insertBefore(o.node,bar):el.appendChild(o.node);
   }
@@ -4494,11 +4614,12 @@ function paintSent(o){
   st.dataset.st=o.state;
   o.node.classList.toggle('retry',o.state==='retry');
   o.node.classList.toggle('failed',o.state==='failed');
-  const say=tr({sending:'send.sending',sent:'send.delivered',stuck:'send.stuck',failed:'send.failed'}[o.state]||'send.retry',{n:o.tries});
+  const say=tr({sending:'send.sending',sent:o.thread?'side.queued':'send.delivered',
+                stuck:'send.stuck',failed:'send.failed'}[o.state]||'send.retry',{n:o.tries});
   st.title=say; st.setAttribute('aria-label',say);
   st.innerHTML=
     o.state==='sending'||o.state==='retry'?'<span class="spin"></span>'
-   :o.state==='sent'?ic('check','s12')
+   :o.state==='sent'?(o.thread?say:ic('check','s12'))
    :o.state==='stuck'?ic('triangle-alert','s12')+'<button data-sact="enter" title="'+tr('send.pressEnter')+'" aria-label="'+tr('send.pressEnter')+'">'+ic('corner-down-left','s12')+'</button>'
    :o.state==='failed'?ic('x','s12')+'<button data-sact="again" title="'+tr('send.again')+'" aria-label="'+tr('send.again')+'">'+ic('rotate-cw','s12')+'</button>'
    :'';
@@ -4511,16 +4632,26 @@ async function deliver(o){
          Enter again if it had not — Codex takes text followed at once by Enter as a paste and turns
          that Enter into a newline. A deadline, now that a lost answer is retried rather than waited
          on forever: the Mac's own check takes a few seconds at most. */
-      const r=await fetch('/type?id='+encodeURIComponent(o.owner)+'&enter=1&wait=1&nonce='+o.id+
-                          '&text='+encodeURIComponent(o.text),{timeout:30000});
+      const r=o.thread
+        ? await fetch('/conversation/send?'+o.params+'&nonce='+o.id,{
+            method:'POST',headers:{'X-FleetView-Thread':o.thread},body:o.text,timeout:30000})
+        : await fetch('/type?id='+encodeURIComponent(o.owner)+'&enter=1&wait=1&nonce='+o.id+
+                      '&text='+encodeURIComponent(o.text),{timeout:30000});
       if(r.status>=500) throw new Error('HTTP '+r.status);
       const j=await r.json().catch(()=>({}));
       if(!outbox.includes(o)) return;
-      if(!r.ok){ failSent(o); return; }                 // refused: sending it again will not help
+      if(!r.ok||(o.thread&&j.submit!=='queued')){
+        failSent(o);
+        if(o.thread&&o.owner===convKey(curId)){
+          toast(tr(j.submit==='closed'?'side.closed':'side.failed'));
+          dropChatWait(); loadChat();
+        }
+        return;
+      }
       // An older Mac answers without `submit`: it was handed over, which is as far as it can say.
       if(j.submit!=='stuck'){ delivered(o); return; }
       o.state='stuck'; paintSent(o);
-      if(curId===o.owner){ sentAt=0; renderInfo(curInfo); }
+      if(convKey(curId)===o.owner){ sentAt=0; renderInfo(curInfo); }
       return;
     }catch(e){
       if(!outbox.includes(o)) return;
@@ -4535,7 +4666,7 @@ async function deliver(o){
    the card on screen keeps saying it failed until it is sent again. */
 function failSent(o){
   o.state='failed'; paintSent(o);
-  if(curId===o.owner){
+  if(convKey(curId)===o.owner){
     sentAt=0; renderInfo(curInfo);
     const ta=document.getElementById('inputtext');
     if(!ta.value.trim()){ ta.value=o.text; autoGrow(ta); saveDraft(); syncSendBtn(); }
@@ -4543,14 +4674,21 @@ function failSent(o){
 }
 function sentAction(b){
   const n=b.closest('.msg'), o=outbox.find(x=>x.id===(n&&n.dataset.oid));
-  if(!o) return;
+  if(!o||convReadOnly()||o.owner!==convKey(curId)) return;
+  if(o.thread!==(addressedChat()?curInfo.queueThread:'')){ toast(tr('side.closed')); return; }
   if(b.dataset.sact==='enter'){
+    if(addressedChat()) return;
     fetch('/key?id='+encodeURIComponent(o.owner)+'&k=Enter',{cache:'no-store'});
     delivered(o); markSent(); setTimeout(loadChat,600);
   }else if(b.dataset.sact==='again'){
     const ta=document.getElementById('inputtext');
-    if(curId===o.owner&&flatText(ta.value)===o.flat){ ta.value=''; autoGrow(ta); saveDraft(); syncSendBtn(); }
-    o.state='sending'; o.tries=0; paintSent(o); markSent(); deliver(o);
+    if(flatText(ta.value)===o.flat){ ta.value=''; autoGrow(ta); saveDraft(); syncSendBtn(); }
+    if(o.thread){
+      // A rejected nonce remembers that rejection. A manual retry is a new attempt.
+      dropSent(o); deliver(showSent(o.text,o.owner));
+    }else{
+      o.state='sending'; o.tries=0; paintSent(o); markSent(); deliver(o);
+    }
   }
 }
 /* Where a new message of yours can turn up: from the prompts at the very end of the list on. Not only
@@ -4597,7 +4735,7 @@ function heardAt(o,msgs){
    is marked received; the rest go back under the conversation. The times it had been said when it
    was sent do not count, so saying "继续" twice cannot be answered by the first. */
 function reconcileSent(el,msgs){
-  for(const o of outbox.filter(x=>x.owner===curId)){
+  for(const o of outbox.filter(x=>x.owner===convKey(curId))){
     const i=heardAt(o,msgs)[o.had];
     if(i===undefined) continue;
     // The same words sent again while these were on their way: this one is spoken for.
@@ -4605,7 +4743,7 @@ function reconcileSent(el,msgs){
     if(typeof msgs[i].at==='number') lastGot[o.owner]=msgs[i].at;
     dropSent(o);
   }
-  const nodes=el.querySelectorAll('.msg'), got=lastGot[curId];
+  const nodes=el.querySelectorAll('.msg'), got=lastGot[convKey(curId)];
   if(got!==undefined) msgs.forEach((m,i)=>{
     if(m.at!==got||!nodes[i]) return;
     nodes[i].insertAdjacentHTML('beforeend','<div class="sst ok" data-st="got" title="'+tr('send.got')+'" aria-label="'+tr('send.got')+'">'+ic('check-check','s12')+'</div>');
@@ -4613,18 +4751,20 @@ function reconcileSent(el,msgs){
   placeSent(el);
 }
 function placeSent(el){
+  if(convReadOnly()) return;
   const bar=el.querySelector('.runbar');
-  for(const o of outbox) if(o.owner===curId) bar?el.insertBefore(o.node,bar):el.appendChild(o.node);
+  for(const o of outbox) if(o.owner===convKey(curId)) bar?el.insertBefore(o.node,bar):el.appendChild(o.node);
 }
 /* On every answer from the Mac: what it typed a while ago, that is still not in the conversation with
    the agent at rest, is not going to be — an answer to a menu we did not know was up, text the agent
    took for something else. Only on an answer, never on a timer: with the line down, the last known
    status says nothing. A working agent may still hold it in its queue, and one with a menu up too. */
 function sweepSent(){
+  if(convReadOnly()) return;
   const rest=['idle','shell','closed','exited'].includes(srvStatus)||
              srvStatus==='needsYou'&&!((curInfo||{}).options||[]).length;
   if(!rest) return;
-  for(const o of outbox) if(o.owner===curId&&o.state==='sent'&&Date.now()-o.doneAt>=SENT_GRACE) dropSent(o);
+  for(const o of outbox) if(!o.thread&&o.owner===convKey(curId)&&o.state==='sent'&&Date.now()-o.doneAt>=SENT_GRACE) dropSent(o);
 }
 /* Show 'running' the moment a prompt goes out, and hold it briefly: the status comes from a hook
    that fires a little after the keystrokes land, so an immediate poll still reports idle. */
@@ -5477,8 +5617,9 @@ function nameHTML(name){
 }
 function card(t){
   const ended=t.status==='exited'||t.status==='closed';
+  const canRead=t.canOpen||canReadCodex(t);
   const cls='card'+(t.status==='working'?' tint run':t.status==='needsYou'?' tint need':t.status==='idle'?' idle':'')
-    +(ended?' ghost':'')+(t.canOpen?'':' locked');
+    +(ended?' ghost':'')+(canRead?'':' locked');
   const time=t.running>=0
     ? `<span class="when clock lm" data-run="${t.id}"></span>`
     : (t.idle>=0?`<span class="when lm" title="${t.lastRun>=0?tr('card.lastRun',{time:clockText(t.lastRun*1000)}):tr('card.lastActivity')}">${rel(t.idle)}</span>`:'');
@@ -5488,7 +5629,7 @@ function card(t){
   const tok=t.tokens>0?`<span class="ls" title="${tr('common.tokens',{n:t.tokens})}">${short(t.tokens)}</span>`:'';
   const trig=t.trig>0?`<span class="trig" role="button" title="${tr('trig.chip',{n:t.trig})}" onclick="event.stopPropagation();openTrig('${t.id}')">${ic(t.trigTimed>0?'alarm-clock':'hourglass','s12')}${t.trig}</span>`:'';
   const uid=t.id.toLowerCase();
-  return `<div class="${cls}" data-id="${t.id}" data-pid="${t.projectId}" data-cid="${t.clusterId||''}" data-name="${esc(t.name)}" data-cluster="${t.clusterId?'1':'0'}" data-canopen="${t.canOpen?'1':'0'}" data-done="${t.done?'1':'0'}" data-win="${t.window||'none'}">
+  return `<div class="${cls}" data-id="${t.id}" data-pid="${t.projectId}" data-cid="${t.clusterId||''}" data-name="${esc(t.name)}" data-cluster="${t.clusterId?'1':'0'}" data-canopen="${canRead?'1':'0'}" data-done="${t.done?'1':'0'}" data-win="${t.window||'none'}">
     <div class="hd">${cardGlyph(t.status)}${nameHTML(t.name)}${extra}${time}</div>
     <div class="pr bs"><span class="sig">${t.status==='shell'?'$':'›'}</span><span class="tx">${t.prompt?esc(t.prompt):'—'}</span></div>
     <div class="ft"><span class="uid" role="button" data-short="${uid.slice(0,4)}…" onclick="event.stopPropagation();uidTap(this,'${t.id}')"
@@ -6105,7 +6246,7 @@ function openPendingTerm(s){
   /* #share=<id> — the Mac's "drop on 分享" window. A share needs only the transcript, so a closed
      card is as shareable as a live one; it opens straight onto the share sheet. */
   if(share){ openTerm(t.id,t.name); openShare(); return; }
-  if(t.canOpen) openTerm(t.id,t.name); else { toast(tr('toast.openOnMac')); termSyncHash(); }
+  if(t.canOpen||canReadCodex(t)) openTerm(t.id,t.name); else { toast(tr('toast.openOnMac')); termSyncHash(); }
 }
 /* The address bar follows the open conversation, so a reload or a shared link comes back to it.
    replaceState: opening a terminal is not a page of history. The file browser owns the hash while
@@ -6317,7 +6458,7 @@ function cutCheck(){
   const bar=document.getElementById('cutbar');
   const t=state&&curId?(state.terminals||[]).find(x=>x.id===curId):null;
   const txt=t&&t.cut;
-  if(!txt||cutSeen[curId]===txt||convArch){ bar.classList.remove('on'); return; }
+  if(!txt||cutSeen[curId]===txt||convReadOnly()||addressedChat()){ bar.classList.remove('on'); return; }
   const cn=bar.querySelector('.cn'), html=esc(tr('cut.note'))+'<b>'+esc(txt)+'</b>';
   if(cn.innerHTML!==html) cn.innerHTML=html;
   if(!bar.classList.contains('on')){ bar.classList.add('on'); paintIcons(bar); placeJump(); }

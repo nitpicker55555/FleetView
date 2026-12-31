@@ -3,8 +3,18 @@ import Foundation
 /// Shared by the tree and the live card. A terminal may talk to a separate app-server,
 /// so neither the hook environment nor a file descriptor in the pane is guaranteed.
 public enum CodexRollout {
+    public static func isSideChat(_ payload: [String: Any]) -> Bool {
+        payload["thread_source"] as? String == "tui_side_chat"
+    }
+
+    /// Codex writes this separator as a user message before the first actual question.
+    public static func isSideBoundary(_ text: String) -> Bool {
+        text.hasPrefix("Side conversation boundary.\n\nEverything before this boundary is inherited history")
+    }
+
     public static func isTUI(_ payload: [String: Any]) -> Bool {
-        guard payload["parent_thread_id"] == nil,
+        // A /side rollout also says source=cli, but it cannot identify a separate terminal.
+        guard !isSideChat(payload), payload["parent_thread_id"] == nil,
               payload["thread_source"] as? String != "subagent" else { return false }
         let source = payload["source"] as? String
         // Legacy CLI omitted source. 0.179 uses the same source as an editor.

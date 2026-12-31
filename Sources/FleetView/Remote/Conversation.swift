@@ -1,3 +1,4 @@
+import FleetViewFiles
 import Foundation
 
 /// One normalized message in the web conversation view. Both Claude and Codex transcripts are
@@ -67,6 +68,8 @@ struct ConvInfo: Codable {
     var shared: Int = 0                // terminals sharing this session (>1 ⇒ same chat by design)
     var branches: Int = 0              // branch points in the session tree (abandoned attempts)
     var session: String? = nil         // session id, so it's clear WHICH conversation this is
+    var sides: [CodexSideChats.Entry]? = nil
+    var queueThread: String? = nil      // exact Codex destination while a /side is open
     var shell: Bool = false            // no agent conversation — show the pane's scrollback instead
     var pendingTool: String? = nil     // tool the agent is running or waiting on approval for
     var pendingText: String? = nil
@@ -100,6 +103,9 @@ struct ConversationSpec: Sendable {
     var tmuxPath: String?
     var tmuxSession: String
     var liveCodex: Bool = false
+    var codexSubPool: Bool? = nil
+    var sides: [CodexSideChats.Entry]? = nil
+    var queueThread: String? = nil
 
     /// - Parameter whole: the entire transcript rather than its tail — what a "share the whole
     ///   conversation" needs. Not cached and not on the 3 s poll: it runs once per share.
@@ -142,6 +148,8 @@ struct ConversationSpec: Sendable {
         result.info.session = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
         result.info.shared = shared
         if !whole {
+            result.info.sides = sides
+            result.info.queueThread = queueThread
             Self.since(after.flatMap { $0.session == result.info.session ? $0.at : nil },
                        resetting: after != nil, limit: limit, into: &result)
             if slim { result.messages = Self.slimmed(result.messages) }
@@ -149,7 +157,7 @@ struct ConversationSpec: Sendable {
         // Read the choices off the live screen so a prompt can be answered with real buttons.
         // Gated on the picker's cursor rather than on status, because trust/menu prompts don't
         // always raise "needs you" — the cursor is what actually means "waiting on you".
-        if let tmuxPath, let screen = RemoteServer.capturePane(tmuxPath, session: tmuxSession, lines: 40) {
+        if queueThread == nil, let tmuxPath, let screen = RemoteServer.capturePane(tmuxPath, session: tmuxSession, lines: 40) {
             let parsed = Conversation.options(fromScreen: screen)
             result.info.options = parsed.options
             result.info.question = parsed.question
@@ -951,6 +959,7 @@ enum Conversation {
             // Codex injects these into the same stream; they never appeared before because the
             // `event_msg` copy did not include them.
             guard !t.hasPrefix("<environment_context>") else { return }
+            if role == "user", CodexRollout.isSideBoundary(t) { return }
             append(&msgs, ConvMsg(role: role, kind: "text", text: t, tool: nil, cat: nil,
                                   detail: nil, output: nil, ok: nil, ts: ts, sub: false))
         case "agent_reasoning":

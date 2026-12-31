@@ -259,6 +259,7 @@ final class WebServer {
         if path == "/browse" { handleBrowse(conn, params, scope); return }
         if path == "/read" { handleRead(conn, params, scope); return }
         if path == "/conversation" { handleConversation(conn, params, request, scope); return }
+        if path == "/conversation/send" { handleConversationSend(conn, request, body, params, scope); return }
         if path == "/state" { handleState(conn, params, request, scope); return }      // can wait; off it
         if path == "/conversation/image" { handleConversationImage(conn, params, scope); return }
         if path == "/share" { handleShare(conn, request, body, params, scope); return }  // network; off it
@@ -363,6 +364,7 @@ final class WebServer {
     /// `&before=<at>` is the page of messages before that position (ConversationPages), what the
     /// chat loads when it is scrolled up to its oldest message.
     /// `&prompts=1` is every prompt of the conversation with its position — the chat's prompt wheel.
+    /// `&side=<thread id>` reads one Codex /side thread attached to this conversation.
     /// `?arch=<id>` in place of `id` reads a removed card's conversation, from the project's drawer
     /// of them (`/archive`): read only, so there is no screen to look at.
     private func handleConversation(_ conn: NWConnection, _ query: [String: String],
@@ -392,8 +394,12 @@ final class WebServer {
                 }
                 guard let spec else { give((nil, Data(), "")); return }
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let body = spec.respond(limit: limit, whole: query["full"] == "1", before: before,
-                                            prompts: query["prompts"] == "1", after: after,
+                    let whole = query["full"] == "1", prompts = query["prompts"] == "1"
+                    guard let spec = CodexSideChats.select(spec, side: query["side"],
+                                                          list: !whole && !prompts && before == nil)
+                    else { give((nil, Data(), "")); return }
+                    let body = spec.respond(limit: limit, whole: whole, before: before,
+                                            prompts: prompts, after: after,
                                             slim: query["slim"] == "1")
                     give((spec, body, HTTPReply.etag(body)))
                 }
@@ -403,7 +409,7 @@ final class WebServer {
             look { r in give(r, r.0 == nil || !held.contains(r.2)) }
         }, answer: { r in
             guard r.0 != nil else {
-                answer("404 Not Found", Data(#"{"error":"no such removed card"}"#.utf8)); return
+                answer("404 Not Found", Data(#"{"error":"no such conversation"}"#.utf8)); return
             }
             answer("200 OK", r.1, tag: r.2)
         })
@@ -447,12 +453,13 @@ final class WebServer {
               let n = query["n"].flatMap(Int.init) else { fail("400 Bad Request"); return }
         DispatchQueue.main.async { [weak self] in
             guard let self, let app = self.app else { fail("503 Service Unavailable"); return }
-            let path = MainActor.assumeIsolated {
-                (archived == nil ? app.conversationSpec(id) : app.archivedConversationSpec(id))?.path
+            let spec = MainActor.assumeIsolated {
+                archived == nil ? app.conversationSpec(id) : app.archivedConversationSpec(id)
             }
-            guard let path else { fail("404 Not Found"); return }
+            guard let spec else { fail("404 Not Found"); return }
             DispatchQueue.global(qos: .userInitiated).async {
-                guard let img = ConversationPages.image(path: path, at: at, n: n) else { fail("404 Not Found"); return }
+                guard let path = CodexSideChats.select(spec, side: query["side"], list: false)?.path,
+                      let img = ConversationPages.image(path: path, at: at, n: n) else { fail("404 Not Found"); return }
                 WebAudit.shared.finish(scope, status: "200 OK", bytes: img.data.count, query: query)
                 self.send(conn, status: "200 OK", type: img.mime, body: img.data, setCookie: scope.setCookie,
                           cache: "private, max-age=604800, immutable")
@@ -709,6 +716,40 @@ final class WebServer {
                 AuditContext.with(scope.actor, trace: scope.trace) {
                     app.webRewind(id, prompt: text, nth: nth, done: answer)
                 }
+            }
+        }
+    }
+
+    /// POST to an explicit thread. A separate endpoint also makes an older server
+    /// reject this request rather than treating a side message as terminal input.
+    private func handleConversationSend(_ conn: NWConnection, _ request: HTTPRequestHead?, _ body: Data,
+                                        _ query: [String: String], _ scope: WebAudit.Scope) {
+        @Sendable func answer(_ status: String, _ outcome: String) {
+            let data = Data(#"{"submit":"\#(outcome)"}"#.utf8)
+            WebAudit.shared.finish(scope, status: status, bytes: data.count, query: query,
+                                   facts: ["text.bytes": .int(body.count), "submit": .string(outcome)])
+            Self.write(conn, status: status, type: "application/json", body: data, setCookie: scope.setCookie)
+        }
+        guard request?.method == "POST", query["arch"] == nil,
+              let id = query["id"].flatMap(UUID.init(uuidString:)),
+              let thread = request?.headers["x-fleetview-thread"], UUID(uuidString: thread) != nil,
+              let nonce = query["nonce"], !nonce.isEmpty, nonce.utf8.count <= 128,
+              !body.isEmpty, !body.contains(0), let text = String(data: body, encoding: .utf8) else {
+            answer("400 Bad Request", "invalid"); return
+        }
+        @Sendable func reply(_ outcome: String) {
+            answer(outcome == "queued" ? "200 OK" : "409 Conflict", outcome)
+        }
+        let key = "codex/" + id.uuidString + "/" + thread + "/" + nonce
+        guard Self.claimSend(key, answer: reply) else { return }
+        @Sendable func finish(_ outcome: String) {
+            Self.settleSend(key, outcome)
+            reply(outcome)
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let app = self?.app else { finish("unavailable"); return }
+            AuditContext.with(scope.actor, trace: scope.trace) {
+                app.webQueueCodex(id, side: query["side"], thread: thread, text: text, done: finish)
             }
         }
     }

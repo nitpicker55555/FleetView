@@ -232,6 +232,13 @@ final class RemoteServer {
         }
     }
 
+    func queueCodex(_ id: UUID, card: ConversationSpec, side: String?, thread: String, text: String,
+                    done: @escaping @Sendable (String) -> Void) {
+        writeQueue(for: Self.sessionName(for: id)).async {
+            done(CodexSideChats.enqueue(card, side: side, thread: thread, text: text))
+        }
+    }
+
     /// Take the conversation back to before one of its prompts (see Rewind). On the terminal's write
     /// queue like every other write to it, and it bumps the ledger, so a `/type` still checking its
     /// Enter stops pressing keys into a list this has opened.

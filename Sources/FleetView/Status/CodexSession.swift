@@ -236,6 +236,21 @@ enum CodexSession {
         return Set(paths.filter { $0.hasSuffix(".jsonl") }.map { ($0 as NSString).resolvingSymlinksInPath })
     }
 
+    /// A split TUI can keep several conversations open. Require the same foreground
+    /// Codex process to hold the card's main rollout and any side we offer for input.
+    static func liveRollouts(pane: pid_t, main: String) -> Set<String> {
+        let sid = getsid(pane)
+        guard sid > 0, sid != getsid(0) else { return [] }
+        let parent = (main as NSString).resolvingSymlinksInPath
+        for process in ProcTable.read() where process.sid == sid && process.comm == "codex" {
+            guard ProcTable.hasTerminal(process.pid) == true else { continue }
+            let paths = openFiles(process.pid).filter { $0.hasSuffix(".jsonl") }
+                .map { ($0 as NSString).resolvingSymlinksInPath }
+            if paths.contains(parent) { return Set(paths) }
+        }
+        return []
+    }
+
     /// The paths of the regular files `pid` has open (libproc; this user's processes only).
     private static func openFiles(_ pid: pid_t) -> [String] {
         let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
